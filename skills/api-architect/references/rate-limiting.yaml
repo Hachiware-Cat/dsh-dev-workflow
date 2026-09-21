@@ -1,0 +1,109 @@
+# 限流设计参考件 —— 骨架,不是成品。
+# 落盘后按本项目改写:档位、额度、键的取法,以及 429 的响应体。
+# 原样落盘会被 api_contract action=lint 判为 vendor-template。
+
+policyVersion: 1
+
+# 限流键:决定"谁和谁共用一个桶"。写错这一项比写错额度更常见 ——
+# 只按 IP 取键会让整个 NAT 出口共用一个桶;只按 token 取键则挡不住未登录刷量。
+keyStrategy:
+  primary: tokenSubject
+  fallback: clientIp
+  includeRoute: true
+  onBehalfOf:
+    enabled: true
+    header: X-On-Behalf-Of
+    note: 代理调用场景下按最终用户计量,避免一个代理把配额吃光
+
+# 算法:令牌桶做突发,滑动窗口做日均。两个一起用,不要只留一个。
+algorithms:
+  burst:
+    type: token_bucket
+    refillPerSecond: 10
+    capacity: 40
+  sustained:
+    type: sliding_window
+    windowSeconds: 86400
+
+# 档位按**列表**声明而不是按名字内嵌映射:加档位只追加一项,不改动已有项。
+plans:
+  - id: anonymous
+    description: 未携带凭据,只能读公开资源
+    burstRef: burst
+    sustainedRef: sustained
+    limits:
+      readPerMinute: 30
+      writePerMinute: 0
+  - id: standard
+    description: 第一方用户令牌
+    burstRef: burst
+    sustainedRef: sustained
+    limits:
+      readPerMinute: 300
+      writePerMinute: 60
+      dailyWrites: 5000
+  - id: partner
+    description: 合作方服务端凭据,配合 IP 白名单
+    burstRef: burst
+    sustainedRef: sustained
+    limits:
+      readPerMinute: 3000
+      writePerMinute: 600
+      dailyWrites: 200000
+
+# 按端点收紧:写操作与触发外部副作用的端点单独定额,别让它们和读共用配额。
+routeOverrides:
+  - route: POST /orders
+    plan: standard
+    limitKey: writePerMinute
+  - route: POST /orders/{orderId}/cancellations
+    plan: standard
+    limitKey: writePerMinute
+    cost: 2
+    note: 取消会触发下游履约,单次按 2 个配额计
+  - route: GET /orders
+    plan: anonymous
+    limitKey: readPerMinute
+    cost: 1
+
+# 不计入配额的流量。健康检查与内部探针必须豁免,否则一次探针抖动就会把自己限死。
+exemptions:
+  - source: healthProbe
+    match: GET /healthz
+  - source: internalMesh
+    match: header X-Internal-Call present
+    requireNetwork: privateRangesOnly
+
+# 超限时回什么。三条都要:状态码、机器可读的头、人类可读的体。
+response:
+  status: 429
+  headers:
+    X-RateLimit-Limit: 本窗口总配额
+    X-RateLimit-Remaining: 本窗口剩余
+    X-RateLimit-Reset: 窗口重置的 Unix 秒
+    Retry-After: 建议等待秒数
+  body:
+    contentType: application/problem+json
+    type: https://errors.example.com/rate-limited
+    title: TooManyRequests
+    code: RATE_LIMITED
+    detail: 请按 Retry-After 退避后重试;不要立即重放
+  behavior:
+    countRejectedRequests: false
+    note: 被拒的请求不再计入配额,否则客户端退避期越重试越糟
+    retryAfterSource: burst
+    minRetryAfterSeconds: 1
+
+# 观测:这三个指标没有,限流就只能靠用户投诉来发现。
+observability:
+  metrics:
+    - name: api_rate_limit_limited_total
+      labels: [plan, route, keyStrategy]
+    - name: api_rate_limit_remaining
+      labels: [plan, route]
+    - name: api_rate_limit_exempt_total
+      labels: [source]
+  alertOn:
+    - condition: limitedRatio > 0.05
+      window: 5m
+      note: 超过 5% 的请求被限,先看是不是额度定错了,而不是先怀疑攻击

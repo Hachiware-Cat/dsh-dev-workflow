@@ -1,0 +1,20 @@
+# dsh-dev-workflow 的 bundle 层:**空的**。
+#
+# 本文件随包发布,由 package.json 的 `dsh.bundle.patch` 指向 —— 保留它是因为
+# `dsh plugin --profile <name> add dsh-dev-workflow` 这条路仍要铺包文件与预设本体,
+# 而 bundle 声明是那条路的挂点。
+#
+# 但这里**故意不插任何行**:
+#   · 本插件的七个工具与 25 份随包技能(22 份角色联动技能 + 2 份全员引导技能
+#     + api-architect)由**预设自己那一行**加载
+#     (`preset/dsh-dev-workflow/agent.cordis.yml` → `dsh-dev-workflow`(main = lib/feature.js))。
+#     预设的行挂在预设的 standing scope 上,注册进那个预设的层 —— 只有选中
+#     dsh-dev-workflow 的会话才装得上;
+#   · 宿主平面再插一行(旧做法:常驻入口 + 按需挂载)会把七个工具的 schema
+#     塞给**每一个**会话,正是现在要去掉的那种开销。
+#
+# 所以「组合里加载本插件」这件事已经不存在了:插件的能力跟着预设走,插件包本身
+# 由 install.mjs 铺进 profile(预设本体 + profile 私有名册根)。
+#
+# 顶层必须是合法数组 —— 空文件会让宿主起不来,所以这里是 `[]` 而不是空。
+[]

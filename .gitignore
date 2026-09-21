@@ -1,0 +1,27 @@
+# 依赖与缓存（clone 后先 npm install）
+node_modules/
+.npm-cache/
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+
+# 安装器与运行态产物（install.mjs 铺进 profile 的备份 / 插件私有槽的落点）
+*.install-dsh-dev-workflow.bak
+state.json
+state.json.bad-*
+.profile-*.tmp
+
+# 项目侧流程产物：插件写不了工作区，这些文档与契约属于**使用它的项目**，不属于本仓库
+docs/workflow/
+docs/api/
+AGENTS.md
+接口文档.md
+流程状态*.md
+协作台账.md

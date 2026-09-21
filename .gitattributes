@@ -1,0 +1,27 @@
+# 全仓库统一 LF：本插件与随包技能、文档一律 LF，禁止 Git 在任何平台上做行尾转换。
+# 为什么不是 `* text=auto`：仓库里既有 JS/JSON 也有 Markdown/中文正文，
+# 而 Windows 上的 PowerShell 量具（Get-Content 默认按 CRLF 切行）会因此报出错误的行数。
+* text eol=lf
+
+# 明确按文本处理（避免 Git 把中文正文误判为二进制）
+LICENSE text eol=lf
+*.md   text eol=lf
+*.js   text eol=lf
+*.mjs  text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.py   text eol=lf
+*.html text eol=lf
+*.tpl  text eol=lf
+
+# 二进制/生成物不参与行尾与 diff 归一化
+*.png  binary
+*.jpg  binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
+*.excalidraw binary
+
+# 发布产物的差异化显示
+package-lock.json -diff linguist-generated

@@ -1,0 +1,424 @@
+# OpenAPI 3.1 契约参考件 —— 骨架,不是成品。
+# 落盘后必须按本项目改写:标题、servers、路径、模型、错误码,以及每一个 example。
+# 原样落盘会被 api_contract action=lint 判为 vendor-template(与参考件大面积重合)。
+
+openapi: 3.1.0
+
+info:
+  title: Order Intake API
+  version: 1.0.0
+  summary: 订单受理与生命周期管理的对外契约
+  description: 骨架示例。字段与路径都要换成本项目的真实模型,description 与 example 不是可选项。
+
+servers:
+  - url: https://api.example.com/v1
+    description: Production
+  - url: https://api.staging.example.com/v1
+    description: Staging
+
+tags:
+  - name: orders
+    description: 订单的创建、查询与状态流转
+  - name: fulfilment
+    description: 履约与发货,只读投影
+
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      summary: 按条件分页列出订单
+      tags: [orders]
+      parameters:
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/PageToken'
+        - name: status
+          in: query
+          description: 只取指定状态的订单,缺省返回全部未终结状态
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - name: placedAfter
+          in: query
+          description: 下单时间下界(含),RFC 3339
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: 分页结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      operationId: createOrder
+      summary: 创建订单
+      tags: [orders]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreateRequest'
+            examples:
+              minimal:
+                summary: 最小可用请求
+                value:
+                  customerRef: CUST-0001
+                  lines:
+                    - sku: SKU-1001
+                      quantity: 2
+      responses:
+        '201':
+          description: 已创建
+          headers:
+            Location:
+              description: 新订单的规范地址
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '409':
+          description: 幂等键复用但请求体不同,或订单号冲突
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      operationId: getOrder
+      summary: 取单个订单
+      tags: [orders]
+      responses:
+        '200':
+          description: 订单详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateOrder
+      summary: 局部更新订单(只允许草稿态字段)
+      tags: [orders]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/OrderPatch'
+      responses:
+        '200':
+          description: 更新后的订单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '409':
+          description: 订单已进入不可编辑状态
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+  /orders/{orderId}/cancellations:
+    parameters:
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      operationId: requestCancellation
+      summary: 申请取消订单(幂等,重复提交返回同一结果)
+      tags: [orders]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancellationRequest'
+      responses:
+        '202':
+          description: 已受理,取消结果异步可见
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cancellation'
+        '409':
+          description: 当前状态不允许取消(已发货或已终结)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 面向第一方客户端的用户令牌
+    partnerKey:
+      type: apiKey
+      in: header
+      name: X-Partner-Key
+      description: 面向合作方服务端的长期凭据,配合 IP 白名单使用
+
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      description: 订单的稳定标识,创建后不变
+      schema:
+        type: string
+        pattern: '^ord_[0-9a-zA-Z]{20}$'
+    PageSize:
+      name: pageSize
+      in: query
+      description: 单页条数上限。服务端有权下调,实际值在 meta 里回传
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    PageToken:
+      name: pageToken
+      in: query
+      description: 上一页 meta.nextPageToken 原样回传;不透明,不要解析
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 客户端生成的唯一键。同键同体复用首次结果,同键异体返回 409
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+
+  responses:
+    Unauthorized:
+      description: 凭据缺失或已失效
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    NotFound:
+      description: 目标不存在,或存在但调用方无权得知
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    UnprocessableEntity:
+      description: 语法正确但语义不通过,details 逐字段说明
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+    TooManyRequests:
+      description: 触发限流,Retry-After 给出建议等待秒数
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: 建议等待的秒数,客户端应退避而不是立即重试
+        X-RateLimit-Limit:
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+
+  schemas:
+    OrderStatus:
+      type: string
+      description: 订单生命周期状态。终结态不可再流转
+      enum: [DRAFT, PLACED, FULFILLING, SHIPPED, COMPLETED, CANCELLED]
+
+    OrderLine:
+      type: object
+      additionalProperties: false
+      required: [lineNo, sku, quantity]
+      properties:
+        lineNo:
+          type: integer
+          minimum: 1
+        sku:
+          type: string
+          maxLength: 64
+        quantity:
+          type: integer
+          minimum: 1
+        unitPrice:
+          type: [number, 'null']
+          description: 下单时快照的单价;null 表示尚未定价
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+
+    Order:
+      type: object
+      additionalProperties: false
+      required: [orderId, status, customerRef, lines, placedAt]
+      properties:
+        orderId:
+          type: string
+          pattern: '^ord_[0-9a-zA-Z]{20}$'
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        customerRef:
+          type: string
+          description: 调用方系统里的客户标识,本项目不负责校验其存在性
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderLine'
+        totalAmount:
+          type: [number, 'null']
+        currency:
+          type: string
+        placedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          description: 乐观锁版本号,更新时回传
+
+    OrderCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [customerRef, lines]
+      properties:
+        customerRef:
+          type: string
+        lines:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderLine'
+        note:
+          type: string
+          maxLength: 500
+
+    OrderPatch:
+      type: object
+      additionalProperties: false
+      description: 合并补丁语义,只出现要改的字段;并发冲突回 409
+      properties:
+        note:
+          type: string
+          maxLength: 500
+        revision:
+          type: integer
+
+    CancellationRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          maxLength: 200
+        requestedBy:
+          type: string
+
+    Cancellation:
+      type: object
+      required: [cancellationId, orderId, status]
+      properties:
+        cancellationId:
+          type: string
+        orderId:
+          type: string
+        status:
+          type: string
+          enum: [ACCEPTED, REJECTED, APPLIED]
+        reason:
+          type: string
+
+    OrderPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Order'
+        meta:
+          type: object
+          required: [hasMore]
+          properties:
+            nextPageToken:
+              type: [string, 'null']
+              description: 没有下一页时为 null
+            hasMore:
+              type: boolean
+            pageSizeApplied:
+              type: integer
+
+    FieldIssue:
+      type: object
+      required: [field, issue]
+      properties:
+        field:
+          type: string
+          description: 出错字段的路径,如 lines[0].quantity
+        issue:
+          type: string
+        rejectedValue:
+          type: [string, 'null']
+
+    ProblemDetail:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: 指向该错误码文档的稳定地址
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+          description: 稳定的业务错误码,可枚举、可进 SDK,不随文案改动
+          enum: [ORDER_NOT_FOUND, ORDER_NOT_EDITABLE, CANCELLATION_NOT_ALLOWED, IDEMPOTENCY_CONFLICT, VALIDATION_FAILED]
+        detail:
+          type: string
+        requestId:
+          type: string
+          description: 排障用。对外只暴露它,不回栈与 SQL
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldIssue'
+
+security:
+  - bearerAuth: []

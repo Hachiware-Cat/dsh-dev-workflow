@@ -1,0 +1,123 @@
+# GraphQL SDL 参考件 —— 骨架,不是成品。
+# 落盘后按本项目改写:类型名、字段、参数、枚举,以及每个 mutation 的 payload 与 userErrors。
+# 原样落盘会被 api_contract action=lint 判为 vendor-template。
+
+"""RFC 3339 时间戳。GraphQL 没有内置时间类型,必须在 schema 里显式声明。"""
+scalar DateTime
+
+"""游标分页的公共接口。所有连接类型都实现它,客户端才能写一套分页逻辑。"""
+interface Node {
+  id: ID!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+  endCursor: String
+}
+
+enum OrderStatus {
+  DRAFT
+  PLACED
+  FULFILLING
+  SHIPPED
+  COMPLETED
+  CANCELLED
+}
+
+type OrderLine {
+  lineNo: Int!
+  sku: String!
+  quantity: Int!
+  unitPrice: Float
+  currency: String
+}
+
+type Order implements Node {
+  id: ID!
+  status: OrderStatus!
+  customerRef: String!
+  lines: [OrderLine!]!
+  totalAmount: Float
+  placedAt: DateTime!
+  updatedAt: DateTime!
+  """乐观锁版本号,更新时回传,冲突由 userErrors 表达而不是抛异常。"""
+  revision: Int!
+}
+
+type OrderEdge {
+  cursor: String!
+  node: Order!
+}
+
+type OrderConnection {
+  edges: [OrderEdge!]!
+  pageInfo: PageInfo!
+  totalCount: Int
+}
+
+input OrderFilter {
+  status: OrderStatus
+  customerRef: String
+  placedAfter: DateTime
+}
+
+type Query {
+  """按 id 取单个订单。取不到返回 null,不报错。"""
+  order(id: ID!): Order
+  orders(first: Int = 50, after: String, filter: OrderFilter): OrderConnection!
+}
+
+"""字段级失败。可预期的业务失败走这里,不用 GraphQL 顶层 errors。"""
+type UserError {
+  field: String
+  message: String!
+  code: String!
+}
+
+type CreateOrderPayload {
+  order: Order
+  userErrors: [UserError!]!
+}
+
+type CancelOrderPayload {
+  cancellationId: ID
+  order: Order
+  userErrors: [UserError!]!
+}
+
+input OrderLineInput {
+  sku: String!
+  quantity: Int!
+}
+
+input CreateOrderInput {
+  customerRef: String!
+  lines: [OrderLineInput!]!
+  note: String
+  """客户端生成的幂等键。同键同体返回首次结果,同键异体回 IDEMPOTENCY_CONFLICT。"""
+  idempotencyKey: String!
+}
+
+input CancelOrderInput {
+  orderId: ID!
+  reason: String!
+  idempotencyKey: String!
+}
+
+type Mutation {
+  createOrder(input: CreateOrderInput!): CreateOrderPayload!
+  cancelOrder(input: CancelOrderInput!): CancelOrderPayload!
+}
+
+type OrderStatusEvent {
+  orderId: ID!
+  from: OrderStatus!
+  to: OrderStatus!
+  at: DateTime!
+}
+
+type Subscription {
+  orderStatusChanged(orderId: ID!): OrderStatusEvent!
+}

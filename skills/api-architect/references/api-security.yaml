@@ -1,0 +1,142 @@
+# API 安全参考件 —— 骨架,不是成品。
+# 落盘后按本项目改写:凭据类型、作用域、白名单,以及每一条的落地位置。
+# 原样落盘会被 api_contract action=lint 判为 vendor-template。
+
+# 凭据:先定"谁以什么身份调",再谈别的。一个接口只接受一种主要凭据,混用会让审计说不清。
+authentication:
+  - id: userBearer
+    type: jwt
+    transport: header Authorization Bearer
+    validation:
+      algorithms: [RS256, ES256]
+      rejectNoneAlg: true
+      verifyIssuer: true
+      verifyAudience: true
+      verifyExpiry: true
+      clockSkewSeconds: 60
+      maxLifetimeMinutes: 60
+    rotation:
+      jwksUri: https://auth.example.com/.well-known/jwks.json
+      cacheSeconds: 300
+      refreshOnUnknownKid: true
+  - id: partnerKey
+    type: apiKey
+    transport: header X-Partner-Key
+    validation:
+      hashAtRest: true
+      compareConstantTime: true
+    restrictions:
+      ipAllowlistRequired: true
+      neverInQueryString: true
+    rotation:
+      maxAgeDays: 90
+      overlapDays: 7
+      note: 轮换必须允许新旧并存一段时间,否则轮换本身就是一次故障
+
+# 授权:认证回答"你是谁",授权回答"你能碰哪一条"。后者才是越权漏洞的所在地。
+authorization:
+  model: rbacWithObjectScope
+  defaultDecision: deny
+  scopes:
+    - name: orders.read
+      grants: 读取本租户订单
+    - name: orders.write
+      grants: 创建与修改本租户订单
+    - name: orders.cancel
+      grants: 取消订单
+  objectLevel:
+    required: true
+    rule: 每一个按 id 取单条资源的接口,都必须校验该资源属于调用方的租户
+    failureResponse: 404
+    note: 越权时回 404 而不是 403 —— 403 会泄漏"这个 id 确实存在"
+  adminSurfaces:
+    separateHost: true
+    requireMfa: true
+
+# 传输:没有这一层,下面所有配置都可被中间人改写。
+transport:
+  tls:
+    minVersion: '1.2'
+    preferredVersion: '1.3'
+    hsts:
+      header: Strict-Transport-Security
+      maxAgeSeconds: 31536000
+      includeSubDomains: true
+      preload: true
+  redirect:
+    forceHttps: true
+    redirectStatus: 308
+
+# 响应头:浏览器侧的第一道闸。缺哪个,哪一类攻击就打开。
+responseHeaders:
+  - name: X-Content-Type-Options
+    value: nosniff
+  - name: Content-Security-Policy
+    value: default-src 'none'; frame-ancestors 'none'
+    note: 纯 API 就该是 default-src 'none',不要照抄前端的策略
+  - name: Referrer-Policy
+    value: no-referrer
+  - name: Cache-Control
+    value: no-store
+    appliesTo: 含凭据或个人数据的响应
+
+# CORS:白名单制。带凭据时绝不允许通配来源。
+cors:
+  allowedOrigins: 逐条列出的来源,禁止使用星号
+  allowCredentials: true
+  requireExplicitOriginMatch: true
+  maxAgeSeconds: 600
+  allowMethods: [GET, POST, PATCH, DELETE]
+  allowHeaders: [Authorization, Content-Type, Idempotency-Key, X-Request-Id]
+
+# 输入:契约先行,校验在后。schema 里没写的字段一律丢弃,不要静默接受。
+inputValidation:
+  schemaFirst: true
+  rejectUnknownFields: true
+  limits:
+    maxBodyBytes: 1048576
+    maxArrayItems: 1000
+    maxStringLength: 8192
+  contentTypeAllowlist:
+    - application/json
+    - application/merge-patch+json
+    - application/problem+json
+  rejectContentTypeMismatch: true
+  ssrf:
+    denyPrivateRanges: true
+    denyMetadataEndpoints: true
+    resolveDnsBeforeConnect: true
+    note: 任何"客户端给 URL、服务端去取"的字段都要走这一条
+  injection:
+    parameterizedQueriesOnly: true
+    denyStringConcatenatedSql: true
+    htmlEscapeOnRender: true
+
+# 密钥:不进代码、不进日志、不进 URL。
+secrets:
+  storage: 环境变量或密钥管理服务,绝不写进仓库与镜像层
+  forbiddenLocations:
+    - 源码与配置文件
+    - 查询字符串与路径段
+    - 日志、错误响应、trace 标签
+    - 前端打包产物
+  loggingRedaction:
+    fields: [Authorization, X-Partner-Key, password, token, refreshToken, idempotencyKey]
+    maskStyle: 保留前 4 位后打码
+  failClosed: 密钥缺失时启动失败,而不是退化成"不校验"
+
+# 日志与可观测:出事后要能回答"谁在什么时候改了什么"。
+audit:
+  requestIdHeader: X-Request-Id
+  generateIfMissing: true
+  logFields: [requestId, subject, tenant, route, status, latencyMs, idempotencyKeyHash]
+  neverLog: [请求体全文, 响应体全文, 原始凭据]
+  retentionDays: 180
+
+# 上线前的硬门禁。任何一条不过就不要发。
+releaseGates:
+  - 越权用例已覆盖:换一个租户的 id 取资源必须 404
+  - 每一个写端点都有幂等键,重放不产生第二条记录
+  - 限流与 429 的响应头已实测生效,不是只写在文档里
+  - 生产环境的错误响应不含栈、SQL 与内部主机名
+  - 依赖与镜像已过漏洞扫描,没有未处置的高危项
