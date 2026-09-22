@@ -2,8 +2,7 @@
 name: django-security
 description: >
   Django 安全实践:认证授权、CSRF、SQL 注入与 XSS 防护、上线安全配置。
-whenToUse: >
-  做 Django 的鉴权与输入校验,或上线前过一遍安全项时。
+  适用场景:做 Django 的鉴权与输入校验,或上线前过一遍安全项时。
 ---
 
 # Django Security Best Practices

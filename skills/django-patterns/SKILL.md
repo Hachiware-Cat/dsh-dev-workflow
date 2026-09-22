@@ -2,8 +2,7 @@
 name: django-patterns
 description: >
   Django 架构范式:DRF 接口设计、ORM 最佳实践、缓存、信号与中间件。
-whenToUse: >
-  写 Django / DRF 后端,要定架构、模型与接口写法时。
+  适用场景:写 Django / DRF 后端,要定架构、模型与接口写法时。
 ---
 
 # Django Development Patterns

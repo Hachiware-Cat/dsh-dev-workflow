@@ -2,8 +2,7 @@
 name: spring-boot-crud-patterns
 description: >
   Spring Boot 3 CRUD 落地范式:领域聚合、JPA 仓库、DTO、Controller,附可跑的生成脚本与模板。
-whenToUse: >
-  按 feature 组织写增删改查接口时(Java/Spring 后端)。
+  适用场景:按 feature 组织写增删改查接口时(Java/Spring 后端)。
 ---
 
 # Spring Boot CRUD Patterns

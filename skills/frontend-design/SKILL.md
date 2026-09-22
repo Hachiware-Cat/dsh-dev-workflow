@@ -2,8 +2,7 @@
 name: frontend-design
 description: >
   视觉设计指导:定方向、排版与配色,让界面不像模板套出来的。
-whenToUse: >
-  新建或重塑前端界面、需要审美方向时。
+  适用场景:新建或重塑前端界面、需要审美方向时。
 ---
 
 # Frontend Design

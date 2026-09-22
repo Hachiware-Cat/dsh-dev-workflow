@@ -2,8 +2,7 @@
 name: test-driven-development
 description: >
   TDD 红绿重构:先写失败的测试,再写最小实现转绿,最后重构。
-whenToUse: >
-  写新功能或修 bug 且项目有测试基建时。
+  适用场景:写新功能或修 bug 且项目有测试基建时。
 ---
 
 # Test-Driven Development (TDD)

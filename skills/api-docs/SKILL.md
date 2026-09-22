@@ -2,8 +2,7 @@
 name: api-docs
 description: >
   扫代码生成接口文档(markdown),供联调与质检对照实际接口。
-whenToUse: >
-  有接口的项目要做契约核对、或需要一份接口全貌时。
+  适用场景:有接口的项目要做契约核对、或需要一份接口全貌时。
 ---
 
 # API Docs — 接口文档生成与维护(与 project-archive 搭配)

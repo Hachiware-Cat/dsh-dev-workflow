@@ -2,8 +2,7 @@
 name: impeccable
 description: >
   前端界面打磨:形状、排版、配色、动效与层次,直到可交付。
-whenToUse: >
-  界面已能跑,但要提升质感、可读性或一致性时。
+  适用场景:界面已能跑,但要提升质感、可读性或一致性时。
 ---
 
 > **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/impeccable/`),

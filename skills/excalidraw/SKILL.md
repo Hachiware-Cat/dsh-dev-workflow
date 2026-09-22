@@ -2,8 +2,7 @@
 name: excalidraw
 description: >
   手绘风图表:直接产出可编辑的 Excalidraw JSON(架构/流程/时序)。
-whenToUse: >
-  要一张可编辑、可分享的手绘风图时。
+  适用场景:要一张可编辑、可分享的手绘风图时。
 ---
 
 # Excalidraw Diagram Skill

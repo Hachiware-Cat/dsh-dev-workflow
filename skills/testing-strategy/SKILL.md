@@ -2,8 +2,7 @@
 name: testing-strategy
 description: >
   测试策略设计:测试金字塔、覆盖取舍,该写哪些测试与不该写哪些。
-whenToUse: >
-  评审测试设计、判断覆盖够不够、定测试计划时。
+  适用场景:评审测试设计、判断覆盖够不够、定测试计划时。
 ---
 
 # Testing Strategy

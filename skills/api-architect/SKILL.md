@@ -5,8 +5,7 @@ description: >
   幂等与并发、错误模型、分页、限流、鉴权。涉及 OpenAPI / Swagger、GraphQL SDL、
   Protocol Buffers、OAuth 2.0 / JWT、API 网关与 SDK 生成时加载。随 dsh-dev-workflow 一起发布,
   并由插件工具 api_contract 提供模板、lint 与质量清单。
-whenToUse: >
-  当任务涉及接口契约(端点、请求/响应结构、错误码、版本策略、分页、限流、鉴权)时加载。
+  适用场景:当任务涉及接口契约(端点、请求/响应结构、错误码、版本策略、分页、限流、鉴权)时加载。
   dsh-dev-workflow 流程中由 ② 架构师在产出「API 契约」小节前加载;③ 开发按它实现;④ 质检按它核对。
 ---
 

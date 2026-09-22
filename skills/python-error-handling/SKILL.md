@@ -2,8 +2,7 @@
 name: python-error-handling
 description: >
   Python 错误处理:输入校验、异常层级与部分失败的处理。
-whenToUse: >
-  写校验层、定义异常类型、处理批量或部分失败时。
+  适用场景:写校验层、定义异常类型、处理批量或部分失败时。
 ---
 
 # Python Error Handling

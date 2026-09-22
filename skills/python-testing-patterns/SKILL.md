@@ -2,8 +2,7 @@
 name: python-testing-patterns
 description: >
   Python 测试写法:pytest 夹具、mock、参数化与 TDD。
-whenToUse: >
-  Python 项目的自动化测试与测试评审。
+  适用场景:Python 项目的自动化测试与测试评审。
 ---
 
 # Python Testing Patterns

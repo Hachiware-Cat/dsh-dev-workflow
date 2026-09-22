@@ -2,8 +2,7 @@
 name: requesting-code-review
 description: >
   提交前评审:安全扫描、质量门禁,并给出可直接粘贴的修复建议。
-whenToUse: >
-  ④ 质检做代码评审时;或开发自审后再交质检前。
+  适用场景:④ 质检做代码评审时;或开发自审后再交质检前。
 ---
 
 # Pre-Commit Code Verification

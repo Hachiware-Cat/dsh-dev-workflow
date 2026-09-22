@@ -2,8 +2,7 @@
 name: architecture-diagram
 description: >
   深色主题的架构/云/基础设施图:HTML + 内联 SVG 模板,改数据即可出图。
-whenToUse: >
-  要画系统架构图、部署图或模块关系图时。
+  适用场景:要画系统架构图、部署图或模块关系图时。
 ---
 
 # Architecture Diagram Skill

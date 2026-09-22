@@ -2,8 +2,7 @@
 name: django-tdd
 description: >
   Django 的 TDD:pytest-django、factory_boy、mock、覆盖率与 DRF 接口测试。
-whenToUse: >
-  给 Django 项目写测试,或按 TDD 写新功能时。
+  适用场景:给 Django 项目写测试,或按 TDD 写新功能时。
 ---
 
 # Django Testing with TDD

@@ -2,8 +2,7 @@
 name: spring-boot-rest-api-standards
 description: >
   Spring Boot REST 规范:URL 设计、HTTP 方法、状态码、DTO 校验、错误处理、分页与安全响应头。
-whenToUse: >
-  设计或评审 Java 后端 REST 接口时。
+  适用场景:设计或评审 Java 后端 REST 接口时。
 ---
 
 # Spring Boot REST API Standards

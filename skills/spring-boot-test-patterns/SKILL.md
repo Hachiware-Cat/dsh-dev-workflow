@@ -2,8 +2,7 @@
 name: spring-boot-test-patterns
 description: >
   Spring Boot 测试范式:单元、切片、集成与 Testcontainers,含 CI 配置与性能取舍。
-whenToUse: >
-  给 Java 后端写测试,或质检要评审测试覆盖与写法时。
+  适用场景:给 Java 后端写测试,或质检要评审测试覆盖与写法时。
 ---
 
 # Spring Boot Testing Patterns

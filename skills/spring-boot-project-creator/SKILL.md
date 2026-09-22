@@ -2,8 +2,7 @@
 name: spring-boot-project-creator
 description: >
   从 Spring Initializr 起 Spring Boot 3.x/4.x 工程,并配好分层或 DDD 包结构、JPA 与 SpringDoc。
-whenToUse: >
-  Java 项目要从零起一个 Spring Boot 工程时。
+  适用场景:Java 项目要从零起一个 Spring Boot 工程时。
 ---
 
 # Spring Boot Project Creator

@@ -2,8 +2,7 @@
 name: systematic-debugging
 description: >
   四阶段根因调试:先弄清 bug 再改代码 —— 复现、比对、单变量假设、回归测试。
-whenToUse: >
-  遇到难缠 bug、测试莫名失败、改了又犯时;禁止先猜后改。
+  适用场景:遇到难缠 bug、测试莫名失败、改了又犯时;禁止先猜后改。
 ---
 
 # Systematic Debugging

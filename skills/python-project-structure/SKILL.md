@@ -2,8 +2,7 @@
 name: python-project-structure
 description: >
   Python 工程结构:模块边界、公共接口与目录组织。
-whenToUse: >
-  起新 Python 项目、拆模块或整理包结构时。
+  适用场景:起新 Python 项目、拆模块或整理包结构时。
 ---
 
 # Python Project Structure & Module Architecture
