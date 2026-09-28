@@ -1,8 +1,8 @@
 {
   "name": "dsh-dev-workflow",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "type": "module",
-  "description": "DSH 插件:七个模型工具 + 25 份随包技能 + 四份角色档案,把多角色协作开发从靠模型自觉转述变成由插件保证送达。角色间直连(装了 Agent Teams 时角色是 Team 具名成员,relay 经 mailbox 直投;没装时自动回落子会话 + 调度者代投通道),含 relay 互呼编排、流程状态工具、多档案 profile、预设驱动自动激活与需求确认门。唯一的组合行写在预设里(preset/dsh-dev-workflow/agent.cordis.yml → lib/feature.js),只有选中该预设的会话才装这七个工具与 25 份技能。使用看 使用说明.md。",
+  "description": "DSH 插件:七个模型工具 + 25 份随包技能 + 四份角色档案,把多角色协作开发从靠模型自觉转述变成由插件保证送达。详见 README.md。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -21,7 +21,6 @@
   "files": [
     "lib",
     "skills",
-    "preset",
     "install.mjs",
     "cordis.patch.yml",
     "README.md",

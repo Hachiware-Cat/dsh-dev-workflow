@@ -7,8 +7,8 @@ DSH（DeepSeek Harness）插件：**七个模型工具 + 25 份随包技能 + �
 互呼由 mailbox **直达队友**（发件人就是发起角色本人）；没有它的部署原样回落旧通道（子会话 + 调度者代投）。
 等待关系、熔断窗口、仲裁队列、台账、开工记忆全部落盘，跨重启保留。
 
-**版本 0.0.2** · 运行时依赖只有一个：`yaml`（解析技能 frontmatter，与 DSH 自带的
-`dsh-skill-filesystem` 用同一份），其余一律 `node:` 内置模块。clone 后先 `npm install`。
+**版本 0.0.3** · 运行时依赖只有一个：`yaml`（解析技能 frontmatter，与 DSH 自带的
+`dsh-skill-filesystem` 用同一份；装进 profile 后由宿主的模块解析层提供），其余一律 `node:` 内置模块。
 
 ---
 
@@ -17,27 +17,38 @@ DSH（DeepSeek Harness）插件：**七个模型工具 + 25 份随包技能 + �
 ⛔ **npm 上当前没有可用版本**（唯一发布过的 `0.0.1` 已于 2026-09-16 撤回，注册表 `/latest` 返回 404），所以从 npm 装这条暂时走不通。**从仓库拿到源码后，先在包目录里装一次依赖**（唯一的运行时依赖 `yaml`），再按下面任一条装进 profile：
 
 ```powershell
-cd dsh-dev-workflow ; npm install        # 必须：lib/utils.js 依赖 yaml
+cd dsh-dev-workflow ; npm install        # 本地安装前先在包目录装一次依赖
 ```
+
+**路线一（官方，推荐）：装成 bundle。** 包根 `cordis.patch.yml` 就是本插件唯一那一行组合行 ——
+声明预设 `dsh-dev-workflow`，它的 `config.plugins` 最后一行把自己（`lib/feature.js`）挂进该预设的
+standing scope。bundle 装进来，这一行随包生效，**不需要再跑 `install.mjs`**：
+
+```
+plugin_manager install_bundle(target = 本包目录)
+dsh plugin --profile web add .\dsh-dev-workflow               # 等价的终端命令
+```
+
+**路线二（pnpm 装不动时的兜底）：物化声明。** 若 profile 的 `node_modules` 是**旧 pnpm** 建的，
+`plugin_manager` / `dsh plugin` 都会以 `ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF` 失败
+（在 profile 目录跑一次 `pnpm install` 重建 modules 目录即可修好）。这时用 `install.mjs`：
+它把包复制进 `<profile>/node_modules/dsh-dev-workflow/`（预设里那行 `name: dsh-dev-workflow` 要靠它解析到），
+并把包根 `cordis.patch.yml` 的正文**逐字**夹进 profile 的用户补丁层 `<profile>/cordis.patch.yml`（同时清理目录式 preset 留下的旧痕迹）：
 
 ```powershell
-dsh plugin --profile web add .\dsh-dev-workflow              # 本地目录
-dsh plugin --profile web add .\dsh-dev-workflow-<版本>.tgz   # 离线/内网（先 npm pack；<版本> 如 0.0.2）
+node install.mjs --dry-run        # 先看要写什么，不动文件
+node install.mjs --profile web    # 写进 $DSH_HOME/profiles/web
+node install.mjs --uninstall      # 改走路线一之后，撤掉这段受管段
 ```
 
-`dsh plugin` 只做两件事：把包放进 profile、并把声明了 `dsh.bundle` 的它记进 `dsh.profile.bundles`。
-它**不会**运行包里的 `install.mjs` —— 而那一步铺的是**预设本体与 profile 私有名册根**。少了它，
-包里文件都在，但**预设不存在 ⇒ 七个工具与 25 份技能一个都不会出现**：
+`patchReload: 'live'` 的 profile（如 web）改完**由 HMR 就地生效**，名册里立刻出现「工作流模式」；
+`startup` 的才需要重启 DSH。验证：`plugin_manager list_plugins` 里 `preset-dsh-dev-workflow` 的
+`fiberPhase` 是 `active`。
 
-```powershell
-node $env:USERPROFILE\.dsh\profiles\web\node_modules\dsh-dev-workflow\install.mjs --profile web
-```
-
-装完**重启 DSH**。卸载用 `dsh plugin --profile web remove dsh-dev-workflow`
-（`install.mjs --uninstall` 只撤组合里的受管段，包文件与预设本体不动）。
-
-> 别在 profile 目录里跑 `npm install`（那是个 pnpm 工程）；也**别**自己往 `cordis.patch.yml` 插
-> `id: dsh-dev-workflow` 的宿主行 —— 那会把七个工具挂到**每一个**会话上。
+> ⚠️ 两条路**只需走一条** —— 都做会得到两份同 id 的声明。
+> 也别在 profile 目录里跑 `npm install`（那是个 pnpm 工程），更**别**自己往 `cordis.patch.yml`
+> 插**顶层**的 `- id: dsh-dev-workflow` 行：那是宿主平面的行，会把七个工具挂到**每一个**会话上。
+> 正确的形状是它缩进在预设的 `config.plugins` 里（包根 `cordis.patch.yml` 已经写好了）。
 
 ## 一分钟上手
 
@@ -75,11 +86,11 @@ relay action=status                                    # 通道(team/legacy) / T
 > 没有这个文件的机器上指定它会**回落到 standard**（回执里会点名 `unknownProfile`）；要复现请把 `profiles.json` 一起带过去。
 > 自定义档的 JSON 形状与逐角色字段见 [`使用说明.md`](./使用说明.md)。
 
-## 角色间直连（v0.0.2）
+## 角色间直连
 
 - **有 Agent Teams 的部署**：`relay_spawn` / `kickoff` 把每个角色注册成 Team 的**具名成员**，`relay action=send` 经 mailbox 直达 —— **发件人就是发起角色本人**，回执写 `投递:✓ team-mailbox`（目标离线时是 `📥 已入队(待冷恢复)`：消息已安全落盘，**不要重发**）。角色自己也会拿到 Team 的原生工具，可以直接 `send_message` 队友（主会话是 `lead`）。
 - **成员名不一定是角色 id**：Team 的成员名在**一个会话内全局唯一**，而角色 id 是档案固定的 —— 所以同一个会话里做**第二个及以后的项目**时，该项目的成员名会带**项目后缀**（`pm-3f2a1bce`），插件把「本项目角色 → 成员名」记在项目槽里，投递只认这份映射（`relay action=status` 的「本项目角色名」行）。**relay 的 `to=` 一律写角色 id**，换算由插件做；只有原生 `send_message` 的 target 要写成员名（会在角色的开场指令里告诉它）。
-- **回落**：部署里没有 `agentTeams`、角色 id 不是合法成员名（`^[a-z0-9]+(?:-[a-z0-9]+)*$`）、或调用者本人不是该 Team 的成员时，原样走旧通道（continuable 子会话 + 调度者代投；行为与 0.0.1 相同，回执多一个 `transport: "legacy"` 字段）。`relay action=status` 的 `通道:` 行与宿主日志的 `通道=` 报当前走哪条（`通道=` 是 apply 时刻的采样，运行时以 status 行/回执为准）。
+- **回落**：部署里没有 `agentTeams`、角色 id 不是合法成员名（`^[a-z0-9]+(?:-[a-z0-9]+)*$`）、或调用者本人不是该 Team 的成员时，原样走旧通道（continuable 子会话 + 调度者代投，回执多一个 `transport: "legacy"` 字段）。`relay action=status` 的 `通道:` 行与宿主日志的 `通道=` 报当前走哪条（`通道=` 是 apply 时刻的采样，运行时以 status 行/回执为准）。
 - **三项代价（插件如实回报，不静默降级）**：① 人格改随**开场指令（首条消息）**注入，不再是 per-child 系统人格；② `toolFilter` 不可用 —— 旧通道那张 **allow 白名单不下发**，只读边界改由「插件在子会话作用域上补一次 `restrict({deny: 写授权})`」+ agent 级闸门 + 执行期校验三层承担（两层加固各自在回执里自证）；③ 每角色 `model` / `reasoningEffort` **不生效**（Team 的 spawn 不透传 agentOptions），角色继承调度者档位（回执打一行 `⚠️ 档位**未生效**`）。
 - **成员名一次性、永不复用**：对已存在的成员 `relay_spawn force=true` 回 `team_name_taken`（**不会**换人）—— 直接投递即可，要全新实例只能**新开会话**；名册里若是**别人的** `failed` 记录，本项目会给它换一个没用过的别名照常派出，若是**本项目自己记下的**那个名字失败了，才回 `team_member_failed`（不静默换身份）；连别名都占满时回 `team_name_unavailable`。
 
@@ -93,29 +104,23 @@ relay action=status                                    # 通道(team/legacy) / T
 - **契约 lint**：`ERROR>0` 即 FAIL；`no_specs`（一个都没扫到）与 `pass_with_skips`（有候选被跳过）**都不算通过**。
 - **25 份技能**按**激活门 + 当前档案的角色集**双重收窄后才进技能目录；角色人设说的「联动技能按需加载」指**挑 1-2 个**，别一次全挂。
 - **`.active` 是可选的**：只有要固定 `stateName=` / `profile=`、写 `off`、或写 `approval=skip` 时才需要它。
-- **共享服务由调度者托管（角色会话不许当宿主）**：数据库 / 后端 / 前端 dev server 这类长驻进程只能挂在**调度者（主会话）**名下，并且要能自愈（守护循环）；角色会话随时会结束，它名下的长驻进程会跟着一起被杀 —— 实测过一次：`@arch` 的子会话失败时，它拉起的 MySQL 与后端同时被杀，联调首次整批失败。这条纪律随 §环境约束注入**每个角色**，`kickoff` 回执里也会再点一次。参考实现是一个守护循环脚本（探测端口 → 掉了就拉起 → 落日志，带自检开关），**不属于本插件**（插件本身不 spawn 任何进程）。
+- **共享服务由调度者托管（角色会话不许当宿主）**：数据库 / 后端 / 前端 dev server 这类长驻进程只能挂在**调度者（主会话）**名下，并且要能自愈（守护循环）；角色会话随时会结束，它名下的长驻进程会跟着一起被杀。这条纪律随「环境约束」一起注入**每个角色**（细则见 [`使用说明.md`](./使用说明.md) §6.8/§6.9），`kickoff` 回执里也会再点一次。参考实现是一个守护循环脚本（探测端口 → 掉了就拉起 → 落日志，带自检开关），**不属于本插件**（插件本身不 spawn 任何进程）。
 
 ## 谁装得上：预设即加载点
 
-本插件**没有总开关，也没有宿主平面的常驻行**（包根的 `cordis.patch.yml` 是空数组）。七个工具与 25 份技能由**预设自己那一行**加载（`preset/dsh-dev-workflow/agent.cordis.yml`），所以：
+本插件**没有总开关，也没有宿主平面的常驻行**。唯一的组合行写在包根 `cordis.patch.yml` 声明的那个预设里
+（`preset-dsh-dev-workflow` 的 `config.plugins`，最后一行 = `name: dsh-dev-workflow` → `lib/feature.js`），所以：
 
-- 只有**装了本插件**的 profile 才列得出这个预设（预设本体铺在 profile 私有的名册根里，由 `install.mjs` 挂上）；
+- 只有**装了本插件**的 profile 才列得出这个预设（DSH 0.1.7 起 preset 是**声明式**的：一行
+  `@deepseek-ai/dsh-agent-preset`）；
 - 只有**选中该预设**的会话才装得上那七个工具与 25 份技能，其它预设一个字节都不装；
-- 不用了就在新建会话时选别的预设 —— 插件包、预设文件、运行态（`~/.dsh/dsh-dev-workflow/`）都留在磁盘上。
+- 不用了就在新建会话时选别的预设 —— 插件包与运行态（`~/.dsh/dsh-dev-workflow/`）都留在磁盘上。
 
 ## 文档
 
 - [`使用说明.md`](./使用说明.md) —— 完整手册：上手步骤、工具与参数参考、阈值与约束、自定义档案、排障表、安装与生效规则
 
 ---
-
-## 给维护者
-
-- 功能本体是 `lib/feature.js`（本包**唯一**的插件模块）；组合层文本的读写判定在 `lib/install-patch.mjs`（纯函数，可直接 `import` 断言）。
-- **本仓库不带自测脚本**（原三套共 1,347 条断言已移除，`package.json` 里也没有 `test`）：发布前不会自动跑任何回归，改动请自行验证。
-- **唯一的运行时依赖是 `yaml`**（`lib/utils.js` 顶层导入，用于解析技能 frontmatter）。DSH 自带的 `dsh-skill-filesystem` 也依赖它，所以装进 profile 后能就近解析到；但**直接 clone 源码必须自己 `npm install`**，否则 `lib/utils.js` 会在模块解析期 `ERR_MODULE_NOT_FOUND`，整个插件加载不了。
-- `files` 白名单：`lib/`、`skills/`、`preset/`、`install.mjs`、`cordis.patch.yml`、`README.md`、`使用说明.md`。
-- 发布：`npm publish --access public`（旧名 `dsh-plugin-dev-workflow` 已弃用）。
 
 ## 许可证
 
