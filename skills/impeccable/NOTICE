@@ -1,0 +1,15 @@
+Impeccable 技能 — 署名与来源
+
+本技能（`skills/impeccable/`）改编自 Paul Bakaus 的 impeccable：
+https://github.com/pbakaus/impeccable（上游版本 3.1.0）
+
+Copyright Paul Bakaus
+Licensed under the Apache License, Version 2.0（全文见同目录 LICENSE.apache-2.0）。
+
+改动说明：
+- 技能名与描述改为中文；
+- 正文按上游结构改写为中文，删除与本插件流程无关的子命令；
+- 增加「随包说明」「工具名」两块。
+
+说明：上游仓库有自己的 NOTICE.md（其 SKILL.md 标注 "See NOTICE.md for attribution"）。
+本仓库在网络受限环境下未能取得其原文，**发布前必须从上游复制 NOTICE.md 原文替换本文件**。

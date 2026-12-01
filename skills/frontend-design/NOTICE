@@ -1,0 +1,15 @@
+Frontend Design 技能 — 署名与来源
+
+本技能（`skills/frontend-design/`）改编自 Anthropic 的官方插件仓库
+https://github.com/anthropics/claude-plugins-official 中的 Frontend Design 插件。
+
+Copyright Anthropic, PBC
+Licensed under the Apache License, Version 2.0（全文见同目录 LICENSE.apache-2.0）。
+
+改动说明：
+- 技能名与描述改为中文；
+- 增加「随包说明」「工具名」两块；
+- 正文主体保留上游英文原文，个别措辞随上游版本略有差异。
+
+说明：本仓库未能从上游取得独立的 NOTICE 文件原文；若上游提供，
+应以其原文替换本文件。
