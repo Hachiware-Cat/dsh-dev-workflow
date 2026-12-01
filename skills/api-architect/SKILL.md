@@ -11,13 +11,9 @@ description: >
 
 # API Architect(随 dsh-dev-workflow 发布)
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/api-architect/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录,文中的 `references/` 都相对那里解析。
->
-> 本文一律使用 **DSH 的实际工具名**(`read` / `write` / `edit` / `pwsh` / `api_contract` / `skill`)。
-> 若在别处见到别的工具链写法(如 `Read`、`Write`、`Bash(npx:*)`),按 DSH 的名字理解即可 ——
-> 照抄那些名字调用会失败。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/api-architect/`),默认只在**已激活**项目出现;随包附件(`references/`)相对本技能目录解析。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
+> 契约模板/lint 由插件工具 `api_contract` 提供(见工具表);本技能只负责规范与参考件。
 
 ## 一、在 dsh-dev-workflow 里怎么用(四步)
 
@@ -167,9 +163,9 @@ description: >
 
 - `read` / `write` / `edit` —— 落盘 spec。插件本身**没有工作区写权限**,spec 由**会话**用 `write` 落到 `docs/api/`。
 - `api_contract` —— `guide` 选范式 / `template` 取模板 / `lint` 校验 / `checklist` 核对 / `status` 看现状。
-- `pwsh` —— 跑**第二个解析器**做独立复核(`checklist` 判据② 就是这一条)。可用的路子:
+- `pwsh` —— **优先只用插件 `api_contract action=lint`**(它就是权威结论);`pwsh` 只用于跑**第二个解析器**做独立复核(`checklist` 判据② 就是这一条),且按下面的护栏执行。可用的路子:
   · **JSON 契约不用装任何东西**:`python -c` 配 `json.load(..., object_pairs_hook=<重复键即抛错>)` 即可;
-  · YAML/OpenAPI 契约:若 PyYAML 未安装(先 `python -c "import yaml"` 探测),就 `python -m pip install pyyaml`,再 `safe_load` + 让重复
-    映射键抛错的自定义 Loader;或 `npx @redocly/cli lint`(需先能拉到该包)。
-  命中沙箱限制(管道 stdio 会 `EPERM`)就改成写临时文件再解析。**实在跑不了第二个解析器时,按
-  `checklist` 的说明把「未复核」如实登记** —— 不要拿插件自己的 lint 结论冒充复核(它和自己同源)。
+  · YAML/OpenAPI 契约:若 PyYAML 未安装(先 `python -c "import yaml"` 探测),**先征得用户同意并说明影响**(装包会改环境、`npx` 需联网拉包);同意后再 `python -m pip install pyyaml`,并 `safe_load` + 让重复
+    映射键抛错,或 `npx @redocly/cli lint`。
+  命中沙箱限制(管道 stdio 会 `EPERM`)就改成写临时文件再解析。**离线 / 装包被拒 / 用户不同意时:跳过额外校验**,按
+  `checklist` 的说明把「未复核」如实登记** —— 不要拿插件自己的 lint 结论冒充复核(它和自己同源),也**不要假装装包成功**。

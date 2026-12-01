@@ -1,47 +1,97 @@
 ---
 name: testing-strategy
 description: >
-  测试策略设计:测试金字塔、覆盖取舍,该写哪些测试与不该写哪些。
+  测试策略设计:测试金字塔、按技术栈的覆盖取舍、覆盖目标与验收判据,该写哪些测试与不该写哪些。
   适用场景:评审测试设计、判断覆盖够不够、定测试计划时。
+  与 requesting-code-review 的分工:本技能定"测什么 / 测到什么程度";后者定"怎么取证、怎么判、怎么落库"。
 ---
 
 # Testing Strategy
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/testing-strategy/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录 —— 本技能**不带随包附件**(没有 `references/`、
-> `scripts/`、`templates/`、`assets/`)。正文若提到这些路径,按文中的原则自行实现,不要到别处去找。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/testing-strategy/`),默认只在**已激活**项目出现;本技能不带随包附件(正文提到的 `references/` 等按文中原则自行实现)。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
-Design effective testing strategies balancing coverage, speed, and maintenance.
+设计有效的测试策略:用**最少的测试**拿到**足够的置信度**。核心不是"测得多",而是"该失败的时候一定失败、该通过的时候不会假绿"(恒真断言比没测试更坏,见 §6)。
 
-## Testing Pyramid
+## 一、测试金字塔(先分类型再谈覆盖)
 
 ```
-        /  E2E  \         Few, slow, high confidence
-       / Integration \     Some, medium speed
-      /    Unit Tests  \   Many, fast, focused
+        /   E2E   \        Few, slow, high confidence —— 只覆盖关键用户路径
+       / Integration \     Some, medium —— 分层边界、DB/HTTP/容器真实交互
+      /  Unit Tests   \    Many, fast —— 纯业务逻辑、边界与分支
 ```
 
-## Strategy by Component Type
+- **Unit**:一个函数/类的分支与边界,不碰网络、DB、时钟;毫秒级。数量最多。
+- **Integration/切片**:一个层加上它真实的依赖边界(DB、HTTP、容器),验证"拼起来还对"。
+- **E2E/验收**:整条用户路径,只留少量;跑得慢、脆,但能抓住"各部分都对、组合却错"。
+- **契约测试**(有 `docs/api/` 时):实现 vs spec 的路径/方法/字段/状态码/错误结构;以 spec 为唯一基准。
 
-- **API endpoints**: Unit tests for business logic, integration tests for HTTP layer, contract tests for consumers
-- **Data pipelines**: Input validation, transformation correctness, idempotency tests
-- **Frontend**: Component tests, interaction tests, visual regression, accessibility
-- **Infrastructure**: Smoke tests, chaos engineering, load tests
+## 二、DSH 流程里的分工(别越界)
 
-## What to Cover
+- **④ 质检是只读角色**:没有 `pwsh`/`write`/`edit` —— **不亲自跑测试、不改测试**;测试策略与结论由它给,**证据(命令 + 关键输出 + 采集时刻)必须由 ③ 开发者或主会话贴进来**(`relay action=send ... msg=`),或落到它 `read` 得到的文件里。
+- **本技能 vs `requesting-code-review`**:本技能回答"该测什么、测到什么程度、覆盖够不够";`requesting-code-review` 回答"怎么取 diff、怎么静态扫描、怎么交独立评审、怎么修与提交"。测试计划评审用本技能,交付前流水线用后者。
+- **只读角色的产出形式**:问题 + 位置 + 建议改法 + 缺失覆盖清单;不要写"我已改好"。**跳过测试必须显式声明**(无测试基建/跳过自动测试),并把被跳过的覆盖范围登记为遗留风险。
+- **测试证据纪律**:报"通过/一致"要带**命令 + 采集时刻 + 对象指纹**(见流程环境约束);断言要能回答"它在什么条件下会失败"。
 
-Focus on: business-critical paths, error handling, edge cases, security boundaries, data integrity.
+## 三、按技术栈的覆盖取舍
 
-Skip: trivial getters/setters, framework code, one-off scripts.
+**Spring Boot(Java)**
+1. 业务逻辑用纯 Mockito 单测;Repository 用 `@DataJpaTest`;Controller 用 `@WebMvcTest` + MockMvc;只有跨层才 `@SpringBootTest`。
+2. 真实 DB/中间件优先 Testcontainers;`@ServiceConnection` 仅 Boot 3.5+,**3.x 用 `@DynamicPropertySource`** 传连接串。
+3. 必测:参数校验失败、全局异常处理(`@RestControllerAdvice`)、分页边界(空页/末页/非法 page)、事务回滚、鉴权 401/403。
+4. 避免 `@DirtiesContext` 与不断变配置的 `@MockBean`(会重建上下文、拖慢全量)。
 
-## Output
+**Django / DRF**
+1. Model/Manager 用 `pytest-django` + `factory_boy`;API 用 DRF `APITestCase`/`APIClient`,断言状态码 + 响应结构,不只断言 200。
+2. 必测:序列化校验错误、权限类(匿名/越权/对象级)、分页与过滤、`select_related`/`prefetch` 之外别过度断言 SQL。
+3. 数据库测试走 `pytest.mark.django_db`;外部服务一律 mock,不发真实网络请求。
 
-Produce a test plan with: what to test, test type for each area, coverage targets, and example test cases. Identify gaps in existing coverage.
+**Python(非 Django)**
+1. 纯函数优先;I/O 边界用 `tmp_path`/`monkeypatch`/`freezegun` 替换时间。
+2. 必测:异常层级与错误信息、部分失败(批量里坏一条)、重试/退避、边界值(0/空/最大长度)。
+3. 参数化(`pytest.mark.parametrize`)覆盖等价类,别复制 10 个几乎相同的用例。
+
+**前端(Vue/React 等)**
+1. 组件测试(交互/状态/空态);关键页面可加 E2E;视觉回归只在有基线时用。
+2. 必测:加载/空/错误/无权限四态、表单校验与禁用态、键盘可达与 focus 可见、移动断点。
+3. 可访问性作为验收判据(对比度、aria、键盘路径);纯样式微调不单独写测试。
+
+## 四、该写 / 不该写
+
+**该写**:业务关键路径;错误处理与失败分支;边界与等价类;安全边界(鉴权/注入/越权);数据一致性(事务、幂等、对账);缺陷回归(先有会失败的用例,再修)。
+
+**不该写**:trivial getter/setter;框架自身行为;一次性脚本;把实现细节逐行翻译成断言(这种测试只会跟着实现一起错)。**写了却永远不可能失败的断言 = 空真断言,必须删或改成可失败。**
+
+## 五、覆盖目标与验收判据
+
+- **不是"行覆盖率越高越好"**:关键路径 100% 分支优先;整体行覆盖给**下限**(如新增代码 ≥ 60–70%,核心模块 ≥ 80%),低于下限要在评审里说明理由而不是改口径。
+- **可交付判据(全满足才算过)**:① 关键路径有可失败断言;② 错误/失败分支有用例;③ 新增/改动代码有对应测试;④ 全量测试绿(或有显式登记的已知失败白名单:用例名 + 地址 + 原因分类 + 责任人 + 复核日期);⑤ 测试能在目标环境稳定复跑(无 flaky,连续两次一致)。
+- **跳过的测试/未覆盖的边界**:写成「遗留风险」条目(范围 + 原因 + 建议补偿),不允许静默留空。
+
+## 六、常见漏测(逐条自查)
+
+1. 只测 happy path,失败分支一条用例都没有。
+2. 断言无法失败(恒真):没有"什么条件下会红"的答案。
+3. 数字对但无鉴别力:加严后仍绿,说明用例没打到差异点。
+4. 用例与实现朝同一个方向写错(把实现当预期)。
+5. 覆盖盲区:全绿但真缺陷恰好在没有任何用例的失败路径上。
+6. 期号/日期用"第 N 条记录"反推,而不是由业务基准字段(如 `purchase_date`)推算。
+
+## 七、输出模板(可直接复制进 `docs/workflow/质检员.md` 或评审回执)
+
+```markdown
+## 测试策略与覆盖评审
+- 对象:<需求/模块/commit 范围>,证据:<diff/文件列表>
+- 现状:单测 X / 集成 Y / E2E Z;全量结果:<命令 + 采集时刻 + 结果>
+- 覆盖评估(按风险):
+  | 风险点 | 现有覆盖 | 缺口 | 建议补的用例类型 |
+  |---|---|---|---|
+- 结论:<足够 / 需补测 / 阻塞>,依据:<可失败断言 + 失败分支 + 边界>
+- 遗留风险:<被跳过的测试/未覆盖边界 + 原因 + 补偿建议>
+```
+
+## 八、边界
+
+- 不替 ③ 开发者写/改测试,不替主会话落盘;只读角色把清单交给调度者。
+- 不用"覆盖率数字"代替风险评估;不给"测过"这种没有命令与采集时刻的结论。
+- 测试代码也遵守项目既有约定(目录/命名/夹具),不发明新框架。

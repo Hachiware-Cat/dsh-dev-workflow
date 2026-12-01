@@ -7,16 +7,8 @@ description: >
 
 # UI/UX Pro Max —— 设计规则库
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/ui-ux-pro-max/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录,本技能的随包附件(`references/`)都相对那里解析。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/ui-ux-pro-max/`),默认只在**已激活**项目出现;随包附件(`references/`)相对本技能目录解析。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 **规则全文就在随包的两份参考件里 —— 用 `read` 直接读,不要去找检索脚本**(本技能不带脚本、不带数据库):
 
@@ -71,6 +63,8 @@ design-system/<project-slug>/pages/<page>.md    # 单页覆盖(有则优先于 M
 ```
 
 `MASTER.md` 至少写清:风格取向、配色(含明暗两套与对比度核对)、字体与字号阶梯、间距刻度、圆角与阴影、动效时长与缓动、以及**要避开哪些反模式**(照 §二 表里对应的那一行写)。
+
+> **产物归属(与 frontend-design / impeccable 的唯一事实源约定)**:`design-system/<project-slug>/MASTER.md` 是**唯一设计事实源**;`frontend-design` 定方向时把结论写进这里、**不另建 token 文件**;`impeccable` 的 `PRODUCT.md` 只记产品意图、必须引用本文件而不重复 token。三份技能同时可见时,设计 token 一律以 `MASTER.md` 为准。
 
 三个可调的旋钮(1–10,写进 `MASTER.md` 而不是当命令行参数用):
 

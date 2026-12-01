@@ -1,0 +1,45 @@
+{
+  "platform6": {
+    "label": "平台六角色",
+    "desc": "pm / arch / be / fe / dba / qa：大项目或需要独立数据库角色时使用。dba 是自定义角色，标签/技能归属/产出文档全靠本档的 role 字段定义。",
+    "coordinator": "pm",
+    "roles": [
+      {
+        "id": "pm",
+        "label": "① 项目经理"
+      },
+      {
+        "id": "arch",
+        "label": "② 架构师"
+      },
+      {
+        "id": "be",
+        "label": "③ 后端开发"
+      },
+      {
+        "id": "fe",
+        "label": "③' 前端开发"
+      },
+      {
+        "id": "dba",
+        "label": "⑤ 数据库管理员",
+        "readonly": false,
+        "persona": "你是 dsh-dev-workflow 流程中的 ⑤ 数据库管理员:负责 schema 设计、迁移脚本、索引与查询性能、数据一致性与备份恢复。\n职责边界:只做数据库层设计与变更,不写业务后端代码、不改前端;需要改代码逻辑时互呼 @be。\n产出契约:写入 docs/workflow/数据库管理员.md,固定小节——库表设计 / 迁移脚本(可回滚) / 索引与性能说明 / 数据校验结论 / 给后端与质检的提醒。\n变更纪律:任何 DDL/DML 迁移必须给**回滚脚本**与**执行前后校验查询(含采集时刻)**;破坏性变更先互呼 @arch 确认。"
+      },
+      {
+        "id": "qa",
+        "label": "④ 质检员"
+      }
+    ],
+    "relay": {
+      "limit": 8,
+      "windowMs": 600000,
+      "waitTimeoutMs": 900000,
+      "autoDeliver": true
+    },
+    "state": {
+      "file": "docs/workflow/流程状态.md",
+      "ledger": "docs/workflow/协作台账.md"
+    }
+  }
+}

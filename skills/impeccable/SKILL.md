@@ -5,17 +5,8 @@ description: >
   适用场景:界面已能跑,但要提升质感、可读性或一致性时。
 ---
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/impeccable/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录 —— 本技能**不带随包附件**(没有 `references/`、
-> `scripts/`、`templates/`、`assets/`)。正文若提到这些路径,按文中的原则自行实现,不要到别处去找。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/impeccable/`),默认只在**已激活**项目出现;本技能不带随包附件(正文提到的 `references/` 等按文中原则自行实现)。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 # Impeccable —— 界面打磨到可交付
 
@@ -31,7 +22,7 @@ description: >
 
 - **brief 优先**。用户钉死的美学、年代、材质、字体、配色一律遵守,哪怕它与"常见套路"相冲。把清晰的 brief 扭向自己的口味是失败。
 - **精修保留,重做替换**。*精修*:保留现有身份、行为、文案与一切范围外的东西;改动事实性文案或新增声明前先问。*重做*:保留产品事实、内容、功能、平台原生习惯与约束,但把旧外观当成**证据与反面参照**,另选一个新视觉世界并整份替换设计说明 —— **不要**在已被否决的旧外观上继续打磨。
-- **视觉权威是证据,不是文件名**。没有 `DESIGN.md` 不等于项目就是全新的:要按代码、样式、组件、素材这些实际证据判断该保留、扩展还是替换。
+- **视觉权威是证据,不是文件名**。没有 `design-system/<project-slug>/MASTER.md` 不等于项目就是全新的:要按代码、样式、组件、素材这些实际证据判断该保留、扩展还是替换。
 
 ## 二、四种模式(按"访客要在这里成功什么"选,**不按产品类别选**)
 
@@ -52,7 +43,7 @@ description: >
 |---|---|---|
 | `shape` | 还没写码 | 先把 UX / UI 规划出来再动手 |
 | `init` | 项目上下文缺失 | 把持久的产品上下文写进 `PRODUCT.md`(见 §四);`teach` 是它的别名 |
-| `document` | 已有代码、缺设计说明 | 从现有代码倒推出一份设计说明(`DESIGN.md`) |
+| `document` | 已有代码、缺设计说明 | 从现有代码倒推出设计说明并写入 `design-system/<project-slug>/MASTER.md` |
 | `extract` | 有可复用件散落各处 | 把 token 与组件提进设计系统 |
 | `critique` | 要一次独立评审 | UX 评审 + 启发式打分,出问题清单 |
 | `audit` | 交付前 | 技术质量检查:a11y、性能、响应式 |
@@ -74,12 +65,12 @@ description: >
 
 (`craft` 是旧别名,等同于普通的"新界面"请求,没有额外内容。)
 
-## 四、本技能自己的两份产物(可选,不是流程要求)
+## 四、产物归属(唯一设计事实源 = MASTER.md)
 
-- **`PRODUCT.md`** —— 持久的产品上下文:这个产品为谁做、要什么成功、哪些是钉死的约束。写在项目根,供后续会话复用;与项目档案 `AGENTS.md`(技术栈 / 命令 / 目录)**不重复**:事实基线归档案,产品意图归这里。
-- **`DESIGN.md`** —— 已选定的视觉世界:色彩、字体、间距、圆角、动效等 token 与它们的取舍理由。改它就是改视觉世界;精修不应顺手改它。
-
-两份都不存在也能干活 —— 缺了就先做 `init` / `document`,或在动手前把关键决定问清楚。
+- **设计 token 的唯一事实源是 `design-system/<project-slug>/MASTER.md`**(由 `ui-ux-pro-max` 维护):配色、字体、间距、圆角、动效一律以它为准;本技能**不另建 token 文件**,也不复制一份自己的设计系统。
+- **`PRODUCT.md`(可选)** —— 只记**产品意图**:为谁做、要什么成功、哪些是钉死的约束;必须**引用** `MASTER.md` 取设计 token,不重复其内容。与项目档案 `AGENTS.md`(技术栈/命令/目录)也不重复:事实基线归档案,产品意图归这里。
+- 没有 `MASTER.md` 时:先按 `ui-ux-pro-max` 建它再做打磨;缺 `PRODUCT.md` 不影响干活,可在动手前把关键决定问清楚。
+- **只读角色**(④ 质检 / `review` 档)不写盘:把"应改哪几处 + 建议值 + 依据"交回调度者落盘。
 
 ## 五、边界
 
