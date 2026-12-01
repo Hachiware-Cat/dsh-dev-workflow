@@ -16,8 +16,8 @@ const STANDARD = { roles: [{ id: 'pm' }, { id: 'arch' }, { id: 'be' }, { id: 'fe
 const LEAN3 = { roles: [{ id: 'pm' }, { id: 'be' }, { id: 'qa' }] }
 const REVIEW = { roles: [{ id: 'arch' }, { id: 'qa' }] }
 
-/** fake ctx + 捕获 provider; active/profile 可由测试改。 */
-function makeHarness(cfg = {}) {
+/** fake ctx + 捕获 provider; active/profile 可由测试改,`options.skillsRoot` 可注入临时技能根。 */
+function makeHarness(cfg = {}, options = {}) {
   const state = { active: true, profile: STANDARD }
   let provider = null
   const invalidation = { count: 0 }
@@ -38,6 +38,8 @@ function makeHarness(cfg = {}) {
   const skills = createSkills({
     ctx,
     cfg,
+    // 只有需要临时技能根的用例才传;undefined 时走随包 `skills/`,与其余用例一致。
+    skillsRoot: options.skillsRoot,
     isActiveRoot: (root) => state.active && root === 'P',
     skillRootForCwd: (cwd) => (cwd === 'P' ? { root: 'P', via: 'own' } : { root: '', via: 'none' }),
     profileForRoot: () => state.profile,
@@ -138,7 +140,7 @@ test('frontmatter invocation 两键真正生效;非法值才回报 unsupported',
   }
 })
 
-test('frontmatter 不转发/未知键:E17 只告警一次、不改变加载行为', async (t) => {
+test('frontmatter 不转发/未知键:E17 只告警一次、不改变加载行为', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-skill-warn-'))
   try {
     const write = (name, front) => {
@@ -162,27 +164,19 @@ test('frontmatter 不转发/未知键:E17 只告警一次、不改变加载行�
 
     // 2) createSkills:logger.warn 报一次(重复读不刷屏),且技能仍可被读到
     //
-    // 夹具**必须**落在 SKILLS_ROOT 内:`createSkills` 的 `readRoleSkill` 只按
-    // `lib/constants.js` 的 SKILLS_ROOT 拼路径(见 lib/skills.js:243-245),没有可注入
-    // 的根。本会话 shell 沙箱对仓库只读(EPERM/EACCES)→ 跳过并显式登记;可写环境
-    // (CI/开发机)仍完整验证。名字加随机后缀,避免并发/中断残留互撞(P3-11b)。
+    // 夹具落在**注入的技能根**(临时目录)里,不写包内 `skills/`:只读工作区(沙箱)
+    // 对仓库写会 EPERM,而临时根可写、不污染仓库、并发互不影响。名字加随机后缀,
+    // 避免中断残留互撞(P3-11b)。
     const fixtureName = `tmp-frontmatter-warn-skills-${Math.random().toString(36).slice(2, 8)}`
-    const extraName = `.${fixtureName}`
-    const extraDir = path.join(SKILLS_ROOT, extraName)
-    // try 从 mkdir 之前开始:mkdir 成功、writeFileSync 失败时 finally 仍会清掉 repo 夹具。
+    const extraName = `dsh-${fixtureName}`
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-skill-root-'))
+    const extraDir = path.join(tmpRoot, extraName)
+    // try 从 mkdir 之前开始:mkdir 成功、writeFileSync 失败时 finally 仍会清掉临时根。
     try {
-      try {
-        fs.mkdirSync(extraDir, { recursive: true })
-        fs.writeFileSync(path.join(extraDir, 'SKILL.md'),
-          `---\nname: ${fixtureName}\ndescription: tmp warn fixture\nwhenToUse: 不该生效\nbogus-key: 1\n---\n\nbody\n`, 'utf8')
-      } catch (error) {
-        if (error && (error.code === 'EPERM' || error.code === 'EACCES')) {
-          t.skip('沙箱只读仓库,跳过 SKILLS_ROOT 夹具验证')
-          return
-        }
-        throw error
-      }
-      const h = makeHarness()
+      fs.mkdirSync(extraDir, { recursive: true })
+      fs.writeFileSync(path.join(extraDir, 'SKILL.md'),
+        `---\nname: ${fixtureName}\ndescription: tmp warn fixture\nwhenToUse: 不该生效\nbogus-key: 1\n---\n\nbody\n`, 'utf8')
+      const h = makeHarness({}, { skillsRoot: tmpRoot })
       const skill = h.skills.readRoleSkill(extraName)
       assert.ok(skill, '带未知键的技能仍必须能加载')
       assert.equal(skill.name, fixtureName)
@@ -192,32 +186,31 @@ test('frontmatter 不转发/未知键:E17 只告警一次、不改变加载行�
       h.skills.readRoleSkill(extraName)
       assert.equal(h.warns.filter((w) => w.includes('frontmatter')).length, first.length, '同一原因只告警一次')
     } finally {
-      fs.rmSync(extraDir, { recursive: true, force: true })
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('缓存失效:SKILL.md mtime 变化会触发 control.invalidate()', async (t) => {
-  const h = makeHarness()
-  await h.list()
-  await h.list()
-  assert.equal(h.invalidation.count, 0)
-  const target = path.join(SKILLS_ROOT, 'ponytail', 'SKILL.md')
-  const before = fs.statSync(target)
+test('缓存失效:SKILL.md mtime 变化会触发 control.invalidate()', async () => {
+  // 夹具用**注入的临时技能根**:沙箱禁止 utime 仓库文件(EPERM),但允许临时目录 ——
+  // 这样只读工作区里也能把「mtime 变 → invalidate」这条真正跑完,而不是 skip。
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-skill-stamp-'))
   try {
+    fs.mkdirSync(path.join(tmpRoot, 'ponytail'), { recursive: true })
+    fs.copyFileSync(path.join(SKILLS_ROOT, 'ponytail', 'SKILL.md'), path.join(tmpRoot, 'ponytail', 'SKILL.md'))
+    const h = makeHarness({}, { skillsRoot: tmpRoot })
+    await h.list()
+    await h.list()
+    assert.equal(h.invalidation.count, 0)
+    const target = path.join(tmpRoot, 'ponytail', 'SKILL.md')
+    const before = fs.statSync(target)
     fs.utimesSync(target, new Date(), new Date(before.mtimeMs + 5000))
-  } catch (error) {
-    // 本会话的文件沙箱禁止 utime(EPERM);真实 CI/开发机应跑到断言。
-    if (error && error.code === 'EPERM') { t.skip('沙箱禁止 utime,跳过 mtime 触发的活体验证'); return }
-    throw error
-  }
-  try {
     await h.list()
     assert.ok(h.invalidation.count >= 1, 'mtime 变化后应 invalidate')
   } finally {
-    fs.utimesSync(target, before.atime, before.mtime)
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
   }
 })
 
