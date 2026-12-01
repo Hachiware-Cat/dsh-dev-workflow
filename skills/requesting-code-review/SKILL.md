@@ -7,17 +7,8 @@ description: >
 
 # Pre-Commit Code Verification
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/requesting-code-review/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录 —— 本技能**不带随包附件**(没有 `references/`、
-> `scripts/`、`templates/`、`assets/`)。正文若提到这些路径,按文中的原则自行实现,不要到别处去找。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/requesting-code-review/`),默认只在**已激活**项目出现;本技能不带随包附件(正文提到的 `references/` 等按文中原则自行实现)。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 Automated verification pipeline before code lands. Static scans, baseline-aware
 quality gates, an independent reviewer (relay `@qa`, or a fresh `subagent`), and an auto-fix loop.
@@ -51,7 +42,7 @@ quality gates, an independent reviewer (relay `@qa`, or a fresh `subagent`), and
   **贴进消息**:`relay action=send from=be to=qa msg="<diff 全文 + 扫描命中 + 测试数字>"`
   (或落盘成文件让它 `read`)。
 - 只读角色**不允许 `relay_spawn`**(会回 `readonly_denied`):要加人手,把"要谁、为什么"发给主会话。
-- 单会话里没有 relay 时,上面"质检"的位置由 `subagent` 派的独立评审者顶上 —— 结论口径完全一样。
+- 单会话里没有 relay 时,上面"质检"的位置由**主会话**用 `subagent` 派的独立评审者顶上(角色子会话调不了 `subagent`,`READONLY_DENY` 含它)—— 结论口径完全一样。
 
 ## Step 1 — Get the diff
 
@@ -219,7 +210,7 @@ Quick scan before dispatching the reviewer:
 - **relay 流程(标准档案)**:评审者就是 **④ 质检** ——
   `relay action=send from=be to=qa msg="<diff 全文 + Step 2 命中 + Step 3 数字>"`。
   @qa 只读、没有 `pwsh`,**证据得你贴过去**;它再用 `read` / `grep` 自己核。
-- **单会话**:直接调 `subagent` 工具。注意 `subagent` **不在 `workflow` 脚本可用的钩子里** ——
+- **单会话(仅主会话可用)**:主会话可直接调 `subagent` 工具;**④ 质检只读、`READONLY_DENY` 含 `subagent`,角色子会话不要尝试**(会被拒)。注意 `subagent` **不在 `workflow` 脚本可用的钩子里** ——
   workflow 脚本只有 `agent()` / `pipeline()` / `parallel()` / `phase()` / `log()`,脚本里调 `subagent` 会失败。
 
 The reviewer gets ONLY the diff and static scan results. No shared context with
@@ -298,7 +289,7 @@ Suggestions (non-blocking): [list]
 
 - **relay 流程**:`relay action=send from=qa to=be msg="<security_concerns + logic_errors + diff>"` ——
   动手修的是开发者角色(它有 `edit` / `write` / `pwsh`)。质检只读,**不能自己改**,也不能 `relay_spawn`。
-- **单会话**:用 `subagent` 派一个修复代理(参数同样是 `description` + `prompt`)。
+- **单会话(仅主会话)**:用 `subagent` 派一个修复代理(参数同样是 `description` + `prompt`);④ 质检只读、不能派 `subagent`,把问题清单交主会话。
 
 ```
 subagent(
@@ -324,11 +315,11 @@ After the fix agent completes, re-run Steps 1-6 (full verification cycle).
 - Passed: proceed to Step 8
 - Failed and attempts < 2: repeat Step 7
 - Failed after 2 attempts: escalate to user with the remaining issues and
-  suggest `git stash` or `git reset` to undo
+  **suggest**(不要直接执行) `git stash` / `git reset` 撤销 —— 真正执行前必须**征得用户明确同意**,且只能由 ③ 开发者或主会话操作。
 
 ## Step 8 — Commit
 
-If verification passed —— **由 ③ 开发者或主会话执行,不是只读质检**:
+If verification passed —— **先征得用户同意(提交范围 + commit message)**,再由 **③ 开发者或主会话**执行,不是只读质检:
 
 ```powershell
 git add -A

@@ -2,24 +2,16 @@
 name: api-docs
 description: >
   扫代码生成接口文档(markdown),供联调与质检对照实际接口。
+  自动扫描覆盖 Java/Spring Boot、Python/Django、Node/前端(路由表与 api 调用点);其它技术栈走人工清单。
   适用场景:有接口的项目要做契约核对、或需要一份接口全貌时。
 ---
 
 # API Docs — 接口文档生成与维护(与 project-archive 搭配)
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/api-docs/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录 —— 本技能**不带随包附件**(没有 `references/`、
-> `scripts/`、`templates/`、`assets/`)。正文若提到这些路径,按文中的原则自行实现,不要到别处去找。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/api-docs/`),默认只在**已激活**项目出现;本技能不带随包附件(正文提到的 `references/` 等按文中原则自行实现)。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
-把 Spring Boot 项目的 Controller/Service 变成结构化 `接口文档.md`,供开发 / 联调 / 质检读取。**能自动扫描的绝不问用户**,接口语义从代码注释 + 方法签名 + 上下文推断,扫不到的才问。
+把项目的接口变成结构化 `接口文档.md`,供开发 / 联调 / 质检读取。**当前自动扫描覆盖**:Java/Spring Boot(Controller/Service)、Python/Django(`urls.py`/`views.py`/DRF serializer/viewset)、Node/前端(路由表与 `src/api` 调用点);Go/Rust/.NET 等其它技术栈走人工清单。**能自动扫描的绝不问用户**,接口语义从代码注释 + 方法签名 + 上下文推断,扫不到的才问。
 
 ## 触发词
 
@@ -75,7 +67,7 @@ description: >
 
 ### Step 1 · 自动扫描(不提问)
 
-**扫描 `src/main/java` 下的接口代码**(Java/Spring Boot 项目;非 Java 项目跳到 Step 3 问):
+**① Java/Spring Boot 项目** —— 扫描 `src/main/java` 下的接口代码:
 
 1. **Controller 层**(`*Controller.java`):
    - 类注解:`@RestController` / `@Controller` / `@RequestMapping("/xxx")` → 基础路径
@@ -90,6 +82,23 @@ description: >
    - `@RequestBody` 引用的 DTO 类字段 → 入参结构
 
 **提取方法**:用 `glob`(`pattern="**/*Controller.java"`)定位文件,用 `grep` 抓注解行,`read` 读关键文件(类头注释 + 方法注释)。
+
+**② Python / Django 项目**(项目根有 `manage.py`,或 `pyproject.toml`/`requirements.txt` 里含 `django`/`djangorestframework`):
+
+1. **路由**:`urls.py` 的 `urlpatterns`(含 `include()` 逐层展开、`path()`/`re_path()` 参数名);DRF `router.register()`(按 `DefaultRouter`/`SimpleRouter` 展开为 list/detail 两条)。
+2. **视图**:`views.py`/`viewsets.py` 中的 `APIView`/`ViewSet`/`@api_view`/函数视图 → 视图类型、`serializer_class`、分页与权限类。
+3. **入参/出参**:`serializers.py` 的字段(类型/是否必填/校验)→ 请求体与响应结构;`models.py` 仅用于字段类型参考。
+4. **FastAPI/Flask**(`main.py`/`app.py` + `fastapi`/`flask` 依赖):`@app.get`/`@router.post`/`@bp.route` + Pydantic 模型。
+5. **提取方法**:`glob`(`**/urls.py`、`**/views*.py`、`**/serializers*.py`)+ `grep`(`urlpatterns|@api_view|ViewSet|serializer_class|@app\.(get|post)`) + `read` 关键文件。
+
+**③ Node / 前端项目**(`package.json` 存在且没有 Java/Python 服务入口):
+
+1. **路由表**:`src/router/*.ts|js`、`routes.*`、`app.routes.*`(Angular)、`pages`/`app` 目录约定(Next/Nuxt)。
+2. **接口调用点**:`src/api/*`、`services/*`、`request.*`/`http.*`,以及 `fetch(`/`axios.`/`$fetch`/`useFetch`/`rpc` 调用 → 方法 + 路径 + 参数。
+3. **BFF/Node 服务**:Nest `@Controller`/`@Get`、Express/Koa `router.get(`/`app.post(`。
+4. 以调用点为准;推断不出的字段/错误结构留给 Step 3 追问。
+
+**④ 其它技术栈**(Go/Rust/.NET 等):**不做自动扫描**,直接到 Step 3 只问缺失项;把「未自动扫描的原因」写进文档 `## 待确认` 小节。
 
 ### Step 2 · 填模板生成草稿
 
@@ -177,7 +186,7 @@ description: >
 
 ## Pitfalls
 
-- **只扫 Java/Spring**:非 Java 项目(如纯前端/脚本)直接跳过扫描,问用户是否需要手写接口清单
+- **自动扫描范围**:仅 Java/Spring Boot、Python/Django、Node/前端;其它技术栈(Go/Rust/.NET 等)直接走人工清单,问用户是否需要手写接口清单,并在文档里写明「未自动扫描」的原因
 - **路径拼接**:类级 `@RequestMapping` + 方法级映射要正确拼接,别漏类级前缀
 - **GET 查询参数**:`@RequestParam` 的 query 参数要列全,别只记 body
 - **RESTful 风格项目**:方法名可能不直观,以注解路径为准,不要用方法名猜路径

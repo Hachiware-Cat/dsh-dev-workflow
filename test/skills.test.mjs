@@ -1,0 +1,229 @@
+// dsh-dev-workflow 技能层测试:双门收窄、状态行份数、invocation、缓存失效、候选归因。
+// 运行:node --test test/skills.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { createSkills, readSkill } from '../lib/skills.js'
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const SKILLS_ROOT = path.join(ROOT, 'skills')
+
+const STANDARD = { roles: [{ id: 'pm' }, { id: 'arch' }, { id: 'be' }, { id: 'fe' }, { id: 'qa' }] }
+const LEAN3 = { roles: [{ id: 'pm' }, { id: 'be' }, { id: 'qa' }] }
+const REVIEW = { roles: [{ id: 'arch' }, { id: 'qa' }] }
+
+/** fake ctx + 捕获 provider; active/profile 可由测试改。 */
+function makeHarness(cfg = {}) {
+  const state = { active: true, profile: STANDARD }
+  let provider = null
+  const invalidation = { count: 0 }
+  const warns = []
+  const ctx = {
+    logger: { warn(...args) { warns.push(args.map(String).join(' ')) }, debug() {} },
+    effect() {},
+    get(name) {
+      if (name !== 'skills') return undefined
+      return {
+        registerProvider(create) {
+          provider = create({ invalidate() { invalidation.count += 1 } })
+          return () => {}
+        },
+      }
+    },
+  }
+  const skills = createSkills({
+    ctx,
+    cfg,
+    isActiveRoot: (root) => state.active && root === 'P',
+    skillRootForCwd: (cwd) => (cwd === 'P' ? { root: 'P', via: 'own' } : { root: '', via: 'none' }),
+    profileForRoot: () => state.profile,
+  })
+  assert.equal(skills.register(), true)
+  return {
+    skills,
+    state,
+    invalidation,
+    warns,
+    list: (cwd = 'P') => provider.list({ cwd }),
+    get: (name, cwd = 'P') => provider.get({ name, locator: { kind: 'test', name } }, { cwd }),
+    provider: () => provider,
+  }
+}
+
+test('双门收窄:active standard/lean3/review 分别 24/21/12 份,未激活 0 份', async () => {
+  const h = makeHarness()
+  assert.equal((await h.list()).length, 24)
+  h.state.profile = LEAN3
+  assert.equal((await h.list()).length, 21)
+  h.state.profile = REVIEW
+  assert.equal((await h.list()).length, 12)
+  h.state.active = false
+  assert.equal((await h.list()).length, 0)
+})
+
+test('状态行份数同口径:active standard 报 24/24,hidden 不低于 0', async () => {
+  const h = makeHarness()
+  const view = h.skills.roleSkillsView('P')
+  assert.match(view.text, /角色技能:24\/24 个已注册/)
+  assert.ok(view.hidden >= 0, `hidden=${view.hidden}`)
+  assert.equal(view.count, 24)
+  h.state.profile = LEAN3
+  const lean = h.skills.roleSkillsView('P')
+  assert.match(lean.text, /角色技能:21\/21 个已注册/)
+  assert.equal(lean.hidden, 3)
+})
+
+test('apiSkillView 未激活时如实报「已注册但隐藏」,旧调用无参保持兼容', () => {
+  const h = makeHarness()
+  assert.match(h.skills.apiSkillView(true).text, /已注册\(active\)/)
+  assert.match(h.skills.apiSkillView(false).text, /已注册但隐藏\(项目未激活/)
+  assert.match(h.skills.apiSkillView(undefined).text, /已注册\(active\)/)
+})
+
+test('createSkills 暴露 invalidate():转调注册表 control,未注册时安静返回 false', async () => {
+  const h = makeHarness()
+  assert.equal(typeof h.skills.invalidate, 'function')
+  const before = h.invalidation.count
+  assert.equal(h.skills.invalidate(), true)
+  assert.equal(h.invalidation.count, before + 1, 'invalidate() 必须调用 control.invalidate()')
+  // 能力本身不改变 list/get 行为(伪 control 只计数,不真的清注册表)
+  assert.equal((await h.list()).length, 24)
+  assert.ok(await h.get('ponytail'))
+
+  // 注册表不在位(register 失败)→ 不抛异常,返回 false
+  const bare = createSkills({
+    ctx: { logger: { warn() {} }, effect() {}, get: () => undefined },
+    cfg: {},
+    isActiveRoot: () => false,
+    skillRootForCwd: () => ({ root: '', via: 'none' }),
+    profileForRoot: () => null,
+  })
+  assert.equal(bare.register(), false)
+  assert.equal(bare.invalidate(), false, '拿不到 control 时缓存失效是尽力而为,不能抛')
+})
+
+test('候选的 source 归因为 bundled(不是宿主保留的 runtime)', async () => {
+  const h = makeHarness()
+  const list = await h.list()
+  assert.ok(list.length > 0)
+  for (const candidate of list) assert.equal(candidate.source, 'bundled')
+})
+
+test('frontmatter invocation 两键真正生效;非法值才回报 unsupported', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-skill-'))
+  try {
+    const write = (name, front) => {
+      const sub = path.join(dir, name)
+      fs.mkdirSync(sub, { recursive: true })
+      fs.writeFileSync(path.join(sub, 'SKILL.md'), `---\nname: ${name}\ndescription: test skill\n${front}---\n\nbody\n`, 'utf8')
+      return sub
+    }
+    const hidden = readSkill(write('hidden-one', 'disable-model-invocation: true\nuser-invocable: false\n'))
+    assert.equal(hidden.skill.invocation.modelInvocable, false)
+    assert.equal(hidden.skill.invocation.userInvocable, false)
+    assert.equal(hidden.unsupported, '')
+
+    const normal = readSkill(write('normal-one', ''))
+    assert.equal(normal.skill.invocation.modelInvocable, true)
+    assert.equal(normal.skill.invocation.userInvocable, true)
+
+    const bad = readSkill(write('bad-one', 'user-invocable: maybe\n'))
+    assert.match(bad.unsupported, /user-invocable/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('frontmatter 不转发/未知键:E17 只告警一次、不改变加载行为', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-skill-warn-'))
+  try {
+    const write = (name, front) => {
+      const sub = path.join(dir, name)
+      fs.mkdirSync(sub, { recursive: true })
+      fs.writeFileSync(path.join(sub, 'SKILL.md'), `---\nname: ${name}\ndescription: test skill\n${front}---\n\nbody\n`, 'utf8')
+      return sub
+    }
+    // 1) readSkill:不转发键与未知键进 warnings,技能本身照常读出(加载行为不变)
+    const r = readSkill(write('warned-one', 'whenToUse: 什么时候用\nfoo: bar\nmetadata:\n  origin: x\n'))
+    assert.ok(r.skill, '有未知键不得导致技能被丢')
+    assert.equal(r.skill.description, 'test skill')
+    assert.equal(r.skill.invocation.modelInvocable, true, 'invocation 默认值不受影响')
+    assert.equal('whenToUse' in r.skill, false, 'whenToUse 不得被转发进技能对象')
+    assert.ok(r.warnings.some((w) => w.includes('whenToUse')), `warnings=${JSON.stringify(r.warnings)}`)
+    assert.ok(r.warnings.some((w) => w.includes('"foo"')), '未知键必须点名')
+    assert.ok(r.warnings.some((w) => w.includes('metadata')), 'metadata 不转发必须点名')
+    // 合法键不产生额外噪音
+    const ok = readSkill(write('clean-one', ''))
+    assert.deepEqual(ok.warnings, [])
+
+    // 2) createSkills:logger.warn 报一次(重复读不刷屏),且技能仍可被读到
+    //
+    // 夹具**必须**落在 SKILLS_ROOT 内:`createSkills` 的 `readRoleSkill` 只按
+    // `lib/constants.js` 的 SKILLS_ROOT 拼路径(见 lib/skills.js:243-245),没有可注入
+    // 的根。本会话 shell 沙箱对仓库只读(EPERM/EACCES)→ 跳过并显式登记;可写环境
+    // (CI/开发机)仍完整验证。名字加随机后缀,避免并发/中断残留互撞(P3-11b)。
+    const fixtureName = `tmp-frontmatter-warn-skills-${Math.random().toString(36).slice(2, 8)}`
+    const extraName = `.${fixtureName}`
+    const extraDir = path.join(SKILLS_ROOT, extraName)
+    // try 从 mkdir 之前开始:mkdir 成功、writeFileSync 失败时 finally 仍会清掉 repo 夹具。
+    try {
+      try {
+        fs.mkdirSync(extraDir, { recursive: true })
+        fs.writeFileSync(path.join(extraDir, 'SKILL.md'),
+          `---\nname: ${fixtureName}\ndescription: tmp warn fixture\nwhenToUse: 不该生效\nbogus-key: 1\n---\n\nbody\n`, 'utf8')
+      } catch (error) {
+        if (error && (error.code === 'EPERM' || error.code === 'EACCES')) {
+          t.skip('沙箱只读仓库,跳过 SKILLS_ROOT 夹具验证')
+          return
+        }
+        throw error
+      }
+      const h = makeHarness()
+      const skill = h.skills.readRoleSkill(extraName)
+      assert.ok(skill, '带未知键的技能仍必须能加载')
+      assert.equal(skill.name, fixtureName)
+      const first = h.warns.filter((w) => w.includes('frontmatter'))
+      assert.ok(first.length >= 2, `应至少对 whenToUse 与未知键各告警一次,实际 ${JSON.stringify(h.warns)}`)
+      h.skills.readRoleSkill(extraName)
+      h.skills.readRoleSkill(extraName)
+      assert.equal(h.warns.filter((w) => w.includes('frontmatter')).length, first.length, '同一原因只告警一次')
+    } finally {
+      fs.rmSync(extraDir, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('缓存失效:SKILL.md mtime 变化会触发 control.invalidate()', async (t) => {
+  const h = makeHarness()
+  await h.list()
+  await h.list()
+  assert.equal(h.invalidation.count, 0)
+  const target = path.join(SKILLS_ROOT, 'ponytail', 'SKILL.md')
+  const before = fs.statSync(target)
+  try {
+    fs.utimesSync(target, new Date(), new Date(before.mtimeMs + 5000))
+  } catch (error) {
+    // 本会话的文件沙箱禁止 utime(EPERM);真实 CI/开发机应跑到断言。
+    if (error && error.code === 'EPERM') { t.skip('沙箱禁止 utime,跳过 mtime 触发的活体验证'); return }
+    throw error
+  }
+  try {
+    await h.list()
+    assert.ok(h.invalidation.count >= 1, 'mtime 变化后应 invalidate')
+  } finally {
+    fs.utimesSync(target, before.atime, before.mtime)
+  }
+})
+
+test('get() 与 list() 同源:未激活时旧引用加载不到', async () => {
+  const h = makeHarness()
+  assert.ok(await h.get('ponytail'))
+  h.state.active = false
+  assert.equal(await h.get('ponytail'), undefined)
+})

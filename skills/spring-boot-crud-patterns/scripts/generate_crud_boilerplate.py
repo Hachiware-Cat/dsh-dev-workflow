@@ -6,7 +6,7 @@ Given an entity spec, scaffold a feature-based CRUD template aligned with the
 "Spring Boot CRUD Patterns" skill (domain/application/presentation/infrastructure).
 
 Usage (one line; PowerShell 5.1 does not accept `\` continuations):
-  python <skill-base-dir>\scripts\generate_crud_boilerplate.py --spec <skill-base-dir>\assets\specs\product.json --package com.example.product --output .\generated --templates-dir <skill-base-dir>\references\templates [--lombok]
+  python <skill-base-dir>\scripts\generate_crud_boilerplate.py --spec <skill-base-dir>\assets\specs\product.json --package com.example.product --output .\generated [--lombok] [--templates-dir <dir>]
 
 Spec format (JSON preferred; YAML supported if PyYAML is installed and file ends with .yml/.yaml):
 {
@@ -23,7 +23,7 @@ Spec format (JSON preferred; YAML supported if PyYAML is installed and file ends
 }
 
 Notes:
-- Renders references/templates/*.tpl; --templates-dir is required (there is no built-in fallback)
+- Renders references/templates/*.tpl (default: auto-detected `<skill-base-dir>\references\templates`; `--templates-dir` overrides it; no built-in fallback)
 - Generates a feature folder with domain/application/presentation/infrastructure subpackages
 - Uses Java records for DTOs with jakarta.validation constraints, constructor injection,
   @Transactional, and standard REST codes
@@ -151,7 +151,7 @@ def main():
     parser.add_argument("--package", required=True, help="Base package, e.g., com.example.product")
     parser.add_argument("--output", default="./generated", help="Output root directory")
     parser.add_argument("--lombok", action="store_true", help="Use Lombok annotations for getters/setters where applicable")
-    parser.add_argument("--templates-dir", help="Directory with override templates (*.tpl). If omitted, auto-detects ../templates relative to this script if present.")
+    parser.add_argument("--templates-dir", help="Directory with the *.tpl templates. Default: auto-detected ../references/templates relative to this script (the in-package location); pass this flag if you moved the templates.")
     args = parser.parse_args()
 
     spec = load_spec(args.spec)
@@ -210,12 +210,14 @@ def main():
         "entity_exception_handler": os.path.join(java_root, "presentation/rest", f"{entity}ExceptionHandler.java"),
     }
 
-    # Resolve templates directory (required; no fallback to built-ins)
+    # Resolve templates directory: default is `<skill>/references/templates` next to this
+    # script (the in-package location); --templates-dir overrides it. No built-in fallback
+    # beyond that directory.
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    default_templates_dir = os.path.normpath(os.path.join(script_dir, "..", "templates"))
+    default_templates_dir = os.path.normpath(os.path.join(script_dir, "..", "references", "templates"))
     templates_dir = args.templates_dir or (default_templates_dir if os.path.isdir(default_templates_dir) else None)
     if not templates_dir or not os.path.isdir(templates_dir):
-        raise SystemExit("Templates directory not found. Provide --templates-dir or create: " + default_templates_dir)
+        raise SystemExit("Templates directory not found. Provide --templates-dir or restore: " + default_templates_dir)
 
     required_templates = [
         "DomainModel.java.tpl",
@@ -432,30 +434,23 @@ def main():
 
     
 
-    # Common placeholders for external templates
+    # Common placeholders for external templates（只保留模板真正使用的键；旧别名见 git 历史）
     placeholders = {
         "entity": entity,
-        "Entity": entity,
         "EntityRequest": f"{entity}Request",
         "EntityResponse": f"{entity}Response",
         "entity_lower": lower_first(entity),
         "package": base_pkg,
-        "Package": base_pkg.replace(".", "/"),
         "table_name": table_name,
         "base_path": base_path,
         "id_type": id_spec["type"],
         "id_name": id_spec["name"],
         "id_name_lower": lower_first(id_spec["name"]),
-        "id_generated": str(id_generated).lower(),
-        "fields": fields,
-        "all_fields": all_fields,
         "extra_imports": extra_imports,
-        "final_kw": final_kw,
         "domain_fields_decls": domain_fields_decls,
         "domain_ctor_params": domain_ctor_params,
         "domain_assigns": domain_assigns,
         "domain_getters": domain_getters,
-        "model_constructor_block": model_constructor_block,
         "all_names_csv": all_names_csv,
         "jpa_fields_decls": jpa_fields_decls,
         "jpa_ctor_params": jpa_ctor_params,
@@ -469,10 +464,7 @@ def main():
         "dto_request_components": dto_request_components,
         "adapter_to_entity_args": adapter_to_entity_args,
         "adapter_to_domain_args": adapter_to_domain_args,
-        "request_all_args": request_all_args,
-        "response_from_agg_args": response_from_agg_args,
         "list_map_response_args": list_map_response_args,
-        "update_create_args": update_create_args,
         "mapper_create_args": mapper_create_args,
         "create_id_arg": create_id_arg,
         # Domain-specific Lombok placeholders (DDD-compliant)
@@ -481,14 +473,9 @@ def main():
         # Infrastructure/infrastructure Lombok placeholders
         "lombok_model_imports": lombok_model_imports,
         "lombok_common_imports": lombok_common_imports,
-        "model_annotations": model_annotations,
-        "service_annotations": service_annotations,
-        "controller_annotations": controller_annotations,
-        "adapter_annotations": adapter_annotations,
         "service_annotations_block": service_annotations_block,
         "controller_annotations_block": controller_annotations_block,
         "adapter_annotations_block": adapter_annotations_block,
-        "model_annotations_block": model_annotations_block,
         # DTO 名(Mapper.java.tpl 用;模板用 $dto_request / $dto_response)
         "dto_request": f"{entity}Request",
         "dto_response": f"{entity}Response",

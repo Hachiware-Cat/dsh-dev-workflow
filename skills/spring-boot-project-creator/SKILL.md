@@ -7,21 +7,14 @@ description: >
 
 # Spring Boot Project Creator
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/spring-boot-project-creator/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录 —— 本技能**不带随包附件**(没有 `references/`、
-> `scripts/`、`templates/`、`assets/`)。正文若提到这些路径,按文中的原则自行实现,不要到别处去找。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/spring-boot-project-creator/`),默认只在**已激活**项目出现;本技能不带随包附件(正文提到的 `references/` 等按文中原则自行实现)。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 ## Overview
 
 Generates a fully configured Spring Boot project from scratch using the Spring Initializr API. The skill walks the user through selecting project parameters, choosing an architecture style (DDD or Layered), configuring data stores, and setting up Docker Compose for local development. The result is a build-ready project with standardized structure, dependency management, and configuration.
+
+> **版本口径**:版本相关写法以项目 `build.gradle` / `pom.xml` 的**实际版本**为准(仓库样例项目为 Boot 3.2.11 / JDK 17);本技能只负责"读官方 metadata 选版本",不替项目锁死版本。
 
 ## When to Use
 
@@ -46,14 +39,14 @@ Follow these steps to create a new Spring Boot project.
 
 ### 1. Gather Project Configuration
 
-Ask the user for the following project parameters using **ask_user_question**. Provide sensible defaults:
+Collect the following project parameters with the defaults below. **不要自己调 `ask_user_question`**:角色子会话问不到用户(会抛 `DELEGATED_CALLER`),把这张参数表 + 每项默认值整理成一条消息发给**调度者(主会话)**,由它代问用户并把回执转回来;主会话自己执行本技能时可直接问用户。
 
 | Parameter | Default | Options |
 |-----------|---------|---------|
 | **Group ID** | `com.example` | Any valid Java package name |
 | **Artifact ID** | `demo` | Kebab-case identifier |
 | **Package Name** | Same as Group ID | Valid Java package |
-| **Spring Boot Version** | 先读 `https://start.spring.io/metadata/client` 的 `bootVersion.default`(2026-09 实测 `4.1.1`) | `4.0.x`、`4.1.x` —— Initializr 现在只接受 >= 4.0.0,`3.4.x` 已下架(传了直接 400) |
+| **Spring Boot Version** | 先读 `https://start.spring.io/metadata/client` 的 `bootVersion.default`(2026-09 实测 default 为 `4.1.1`,官方会随发布变化) | 可选值以 metadata 的 `bootVersion.values` 为准,**不要写死版本号**;用户/项目指定了版本就按项目的 `pom.xml`/`build.gradle` 走 |
 | **Java Version** | `21` | `17`, `21` |
 | **Architecture** | User choice | `DDD` or `Layered` |
 | **Docker Services** | User choice | PostgreSQL, Redis, MongoDB (multi-select) |
@@ -75,14 +68,23 @@ Use `Invoke-WebRequest` to download the project scaffold from start.spring.io.
 - MongoDB selected → add `data-mongodb`
 
 ```powershell
-# Example with PostgreSQL only (bootVersion 用上一步从 metadata 读到的当前默认值,这里示例为 4.1.1)
-$uri = 'https://start.spring.io/starter.zip?type=maven-project&language=java&bootVersion=4.1.1&groupId=com.example&artifactId=demo&packageName=com.example&javaVersion=21&packaging=jar&dependencies=web,data-jpa,postgresql,validation,testcontainers'
+# 先征得用户同意(会联网下载并解压到当前工作区),再从 metadata 取当前默认版本 —— 不要写死版本号
+$meta = Invoke-RestMethod -Uri 'https://start.spring.io/metadata/client'
+$bootVersion = $meta.bootVersion.default          # 2026-09 实测 4.1.1;官方会随发布变化
+$uri = "https://start.spring.io/starter.zip?type=maven-project&language=java&bootVersion=$bootVersion&groupId=com.example&artifactId=demo&packageName=com.example&javaVersion=21&packaging=jar&dependencies=web,data-jpa,postgresql,validation,testcontainers"
 Invoke-WebRequest -Uri $uri -OutFile starter.zip
 
 Expand-Archive -Path starter.zip -DestinationPath .\demo -Force
 Remove-Item starter.zip
 cd demo
 ```
+
+**离线 / 下载被拒兜底(不许假装成功)**:`Invoke-RestMethod` / `Invoke-WebRequest` 失败或没有网络时,先停下**把情况发给调度者(主会话)问用户**,然后二选一:
+
+1. **用户已有骨架**:直接用用户给的 zip/目录(`Expand-Archive` 解压或 `read` 现有 `pom.xml`),从第 3 步起继续;
+2. **本地最小 `pom.xml`**:`spring-boot-starter-parent`(版本取用户/项目实际版本)+ `web` / `data-jpa` / `validation` / 对应数据库驱动 + `springdoc-openapi-starter-webmvc-ui`(版本与 Boot 主线匹配)+ 测试依赖,再手工建 `src/main/java/<packagePath>/`。
+
+生成后**明确写清「未走 Initializr,目标版本为 <x>」**,不要报「已生成标准工程」。
 
 ### 3. Add Additional Dependencies
 
@@ -349,7 +351,7 @@ Domain-Driven Design with hexagonal boundaries:
 **User request:** "Create a Spring Boot project for a REST API with PostgreSQL"
 
 ```powershell
-$uri = 'https://start.spring.io/starter.zip?type=maven-project&bootVersion=4.1.1&groupId=com.example&artifactId=my-api&packageName=com.example.myapi&javaVersion=21&dependencies=web,data-jpa,postgresql,validation,testcontainers'
+$uri = 'https://start.spring.io/starter.zip?type=maven-project&bootVersion=<version from metadata>&groupId=com.example&artifactId=my-api&packageName=com.example.myapi&javaVersion=21&dependencies=web,data-jpa,postgresql,validation,testcontainers'
 Invoke-WebRequest -Uri $uri -OutFile starter.zip
 ```
 
@@ -360,7 +362,7 @@ Result: Layered project with `controller/`, `service/`, `repository/`, `model/` 
 **User request:** "Bootstrap a Spring Boot 3 microservice with DDD, PostgreSQL and Redis"
 
 ```powershell
-$uri = 'https://start.spring.io/starter.zip?type=maven-project&bootVersion=4.1.1&groupId=com.acme&artifactId=order-service&packageName=com.acme.order&javaVersion=21&dependencies=web,data-jpa,postgresql,data-redis,validation,testcontainers'
+$uri = 'https://start.spring.io/starter.zip?type=maven-project&bootVersion=<version from metadata>&groupId=com.acme&artifactId=order-service&packageName=com.acme.order&javaVersion=21&dependencies=web,data-jpa,postgresql,data-redis,validation,testcontainers'
 Invoke-WebRequest -Uri $uri -OutFile starter.zip
 ```
 
@@ -378,7 +380,7 @@ Result: DDD project with `domain/`, `application/`, `infrastructure/`, `presenta
 
 ## Constraints and Warnings
 
-- Spring Initializr requires internet access — this skill cannot work offline.
+- Spring Initializr 需要联网:**执行前先征得用户同意**;拿不到网络时按第 2 步的**离线兜底**(用户已有骨架 / 本地最小 `pom.xml`)处理,并如实写明「未走 Initializr」,不假装成功。
 - Spring Boot 4.x availability depends on the current release cycle — check start.spring.io for latest versions.
 - Docker Compose credentials are loaded from `.env` file (git-ignored) — never commit secrets to version control.
 - The `spring.jpa.hibernate.ddl-auto=update` setting is for development only — use Flyway or Liquibase in production.

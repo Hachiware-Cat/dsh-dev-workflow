@@ -1,7 +1,7 @@
 /**
  * 把本包接进一个 DSH profile(默认 `$DSH_HOME/profiles/web`)。
  *
- * ── v0.0.3 起:目录式 preset → 声明式 preset ─────────────────────────────────
+ * ── 声明式 preset 时代(此前是目录式 preset) ───────────────────────────────
  *
  * v0.0.2 及以前,本插件靠「**目录式 preset**」工作:install.mjs 把 preset 本体
  * (`preset.yml` + `agent.cordis.yml`)铺进 `<profile>/agent-presets/dsh-dev-workflow/`,
@@ -24,19 +24,20 @@
  * 并把没人读的 `<profile>/agent-presets/dsh-dev-workflow/` 改名留档。
  *
  * ── 为什么是「物化」而不是 `plugin_manager install_bundle` ────────────────────
- * `install_bundle` 才是官方路线,但它要跑 `pnpm add`。本机 profile 的 `node_modules`
- * 是 pnpm@9.15.9 建的,而 dsh 0.1.7-alpha.1 自带 pnpm@11.7.0,直接报
+ * `install_bundle` 才是官方路线,但它要跑 `pnpm add`。若本机 profile 的
+ * `node_modules` 由旧版 pnpm 建、与 dsh 自带的 pnpm 不一致,会直接报
  *   ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF
- * (在 profile 目录跑一次 `pnpm install` 重建 modules 目录即可修好)。
+ * (在 profile 目录跑一次 `pnpm install` 重建 modules 目录即可修好;版本号以实际为准)。
  * 修好之后可以改走 bundle:`plugin_manager install_bundle` 指向本包目录,
  * 再 `node install.mjs --uninstall` 撤掉这里的受管段 —— 两条路只需留一条。
  *
- * 生效时机:web profile 的 `dsh.profile.patchReload` 是 `live`,改完由 HMR 就地应用,
- * 名册里立刻出现 `dsh-dev-workflow` 预设;`startup` 的 profile 才需要重启 DSH。
+ * 生效时机:profile 的补丁层由 HMR 监听(桌面/Web 启动默认启用),改完就地生效,
+ * 名册里出现 `dsh-dev-workflow` 预设;插件**源码** `lib/` 不在默认监听范围,改它要重启。
  *
  * 用法:
  *   node install.mjs                       # 接进 $DSH_HOME/profiles/web
- *   node install.mjs --profile <dir>       # 接进指定 profile 目录
+ *   node install.mjs --profile web         # 裸名 = $DSH_HOME/profiles/web(与 README 一致)
+ *   node install.mjs --profile <目录>       # 绝对/相对路径写法也可(与使用说明一致)
  *   node install.mjs --dry-run             # 只打印将要写什么,不动任何文件
  *   node install.mjs --uninstall           # 撤掉受管段(包文件与旧目录留档都不动)
  *   node install.mjs --keep-legacy-dir     # 不动 <profile>/agent-presets/ 旧痕迹
@@ -46,7 +47,7 @@
 import fs from 'node:fs'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
@@ -64,6 +65,7 @@ import {
   readJson,
   readText,
   renderPresetSection,
+  sameDirectory,
   stripDeadRosterEntry,
   stripManagedSection,
   upsertManagedSection,
@@ -72,20 +74,22 @@ import {
 /** 本文件所在目录 = 包根。 */
 const SOURCE_DIR = dirname(fileURLToPath(import.meta.url))
 
-/** 递归复制的目录(相对包根)。 */
-const DIRS = ['lib', 'skills']
+/** 递归复制的目录(相对包根)。`scripts/` 让副本里的 install.mjs 仍能做宿主版本自检
+ *  (F-14 读 `scripts/host-version.mjs`);缺失时自检降级为 warn,不阻断安装。 */
+const DIRS = ['lib', 'skills', 'examples', 'scripts']
 
-/** 逐个复制的包根文件。只列运行时用得上的:`package.json` 供版本自证,`cordis.patch.yml`
+/** 逐个复制的包根文件。只列运行时用得上的:`package.json` 是包元数据(0.0.4 起声明版本号;宿主版本门禁仍不声明),`cordis.patch.yml`
  *  是唯一组合行来源,几份 md 是随包文档,`install.mjs` 自己也要在副本里能跑。 */
-const FILES = ['package.json', 'cordis.patch.yml', 'README.md', '使用说明.md', 'install.mjs']
+const FILES = ['package.json', 'cordis.patch.yml', 'README.md', '使用说明.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'install.mjs']
 
 /** 写受管段时,附在注释头里的「为什么走物化这条路」。 */
 const MATERIALIZE_REASON = [
   '',
-  '为什么物化而不是 install_bundle:本 profile 的 node_modules 由 pnpm@9.15.9 建,',
-  '当前 dsh 自带 pnpm@11.7.0,`pnpm add` 报 ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF。',
-  '在 profile 目录跑一次 `pnpm install` 修好之后,可以改用 plugin_manager install_bundle,',
-  '再 `node install.mjs --uninstall` 撤掉本段。',
+  '为什么物化而不是 install_bundle:本 profile 的 node_modules 若由旧版 pnpm 建,',
+  '新版 dsh 自带的 pnpm 可能以 ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF 失败。',
+  '在 profile 目录跑一次 `pnpm install` 重建 modules 目录修好之后,可以改用',
+  'plugin_manager install_bundle,再 `node install.mjs --uninstall` 撤掉本段。',
+  '(版本号不再硬编码:以 `dsh --version` 与本机 profile 的 node_modules 实际为准。)',
 ]
 
 /**
@@ -116,7 +120,7 @@ function parseArgs(argv) {
     else if (arg === '--profile') { options.profile = argv[index + 1]; index += 1 }
     else if (arg.startsWith('--profile=')) options.profile = arg.slice('--profile='.length)
     else if (Object.hasOwn(removed, arg)) {
-      console.error(`✗ ${arg} 在 v0.0.3 起已无意义:${removed[arg]}`)
+      console.error(`✗ ${arg} 在声明式 preset 下已无意义:${removed[arg]}`)
       process.exit(2)
     } else {
       console.error(`未知参数:${arg}`)
@@ -124,6 +128,54 @@ function parseArgs(argv) {
     }
   }
   return options
+}
+
+/** 现在的时间戳,给旧目录留档与临时名用。 */
+function stamp() {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+/** 唯一的随机/时间后缀,避免同一秒内两次运行撞名。 */
+function uniqueSuffix() {
+  return `${stamp()}-${process.pid}-${Math.random().toString(16).slice(2, 8)}`
+}
+
+/**
+ * 解析 `--profile` 的两种写法(README 与使用说明此前各写一种,这里是统一入口):
+ *   · 不含路径分隔符的裸名(`web`)→ `$DSH_HOME/profiles/web`(profile 名);
+ *   · 其余(绝对路径 / 相对路径 / 含分隔符)→ 按路径 resolve。
+ * 裸名但 `$DSH_HOME/profiles/<name>` 不存在时,保留名字语义以便报错信息点出期望路径。
+ * 导出供测试:命令行语义是安装器最容易漂移的一处。
+ * @param {string} value - 命令行给的值。
+ * @param {string} home - `$DSH_HOME`。
+ * @returns {string} profile 目录绝对路径。
+ */
+export function resolveProfileOption(value, home) {
+  const raw = String(value)
+  const looksLikePath = isAbsolute(raw) || raw === '.' || raw === '..'
+    || raw.includes('/') || raw.includes('\\')
+  if (looksLikePath) return resolve(raw)
+  return join(home, 'profiles', raw)
+}
+
+/**
+ * 同源守卫:目标目录若就是本包自身(link/junction 安装),复制会变成
+ * `copyDir(源, 源)` 的无限递归 —— 直接拒绝并给出照做得到的出路。
+ * @param {string} targetDir - `<profile>/node_modules/dsh-dev-workflow`。
+ * @returns {void} 同源时 exit 2。
+ */
+function guardSelfCopy(targetDir) {
+  if (!sameDirectory(SOURCE_DIR, targetDir)) return
+  console.error('\n✗ 拒绝复制:目标目录就是本包自身(该 profile 已通过 bundle / link 安装)')
+  console.error(`   包目录:${SOURCE_DIR}`)
+  console.error(`   目标  :${targetDir}(realpath 与包目录相同)`)
+  console.error('   现在再跑物化安装会变成"包复制到自己",必须停手。可选做法:')
+  console.error('     · 已是 bundle 路线:什么都不用做;要刷新组合层用 --skip-copy --dry-run 先看,再 --skip-copy 落组合层;')
+  console.error('     · 想换成物化路线:先在 profile 里 dsh plugin remove dsh-dev-workflow(或删掉该 link),再重跑本脚本;')
+  console.error('     · 只想撤受管段:node install.mjs --uninstall')
+  process.exit(2)
 }
 
 /**
@@ -144,15 +196,77 @@ function copyDir(from, to) {
   return count
 }
 
-/** 现在的时间戳,给旧目录留档用。 */
-function stamp() {
-  const now = new Date()
-  const pad = (value) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+/** 一份目录树里的文件数(只用于复制后的完整性自证)。 */
+function countFiles(dir) {
+  let count = 0
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) count += countFiles(join(dir, entry.name))
+    else count += 1
+  }
+  return count
+}
+
+/** 本包将复制的文件总数(DIRS + FILES)。导出供 `test/install-cli.test.mjs` 的沙箱后备校验。 */
+export function expectedCopyCount() {
+  let count = 0
+  for (const dir of DIRS) {
+    const full = join(SOURCE_DIR, dir)
+    if (existsSync(full)) count += countFiles(full)
+  }
+  for (const file of FILES) if (existsSync(join(SOURCE_DIR, file))) count += 1
+  return count
 }
 
 /**
- * 写文件:先写临时文件再改名,并留一份**只留第一次**的备份。
+ * 原子式铺包:先复制到同级临时目录,再整体换入,失败不留半成品。
+ * 目标已存在时先改名留档、成功后才删;失败则回滚。
+ * 导出供测试的沙箱后备路径(禁子进程的环境里直接调用纯逻辑)。
+ * @param {string} targetDir - `<profile>/node_modules/dsh-dev-workflow`。
+ * @returns {number} 复制的文件数。
+ */
+export function copyPackage(targetDir) {
+  const parent = dirname(targetDir)
+  mkdirSync(parent, { recursive: true })
+  const temporary = `${targetDir}.install-tmp-${uniqueSuffix()}`
+  let copied = 0
+  try {
+    for (const dir of DIRS) {
+      const from = join(SOURCE_DIR, dir)
+      if (existsSync(from)) copied += copyDir(from, join(temporary, dir))
+    }
+    for (const file of FILES) {
+      const from = join(SOURCE_DIR, file)
+      if (existsSync(from)) {
+        writeFileSync(join(temporary, file), readFileSync(from))
+        copied += 1
+      }
+    }
+    const expected = expectedCopyCount()
+    if (copied !== expected || copied === 0) {
+      throw new Error(`复制文件数不符:实际 ${copied},应为 ${expected}`)
+    }
+    let previous = ''
+    if (existsSync(targetDir)) {
+      previous = `${targetDir}.install-old-${uniqueSuffix()}`
+      renameSync(targetDir, previous)
+    }
+    try {
+      renameSync(temporary, targetDir)
+    } catch (error) {
+      if (previous !== '') renameSync(previous, targetDir)
+      throw error
+    }
+    if (previous !== '') fs.rmSync(previous, { recursive: true, force: true })
+  } catch (error) {
+    try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* ignore */ }
+    throw error
+  }
+  return copied
+}
+
+/**
+ * 写文件:先写临时文件再改名,并覆盖保存**最近一次写入前**的内容作为备份。
+ * (旧实现只保留第一次的备份,反复失败后无法回滚到上一次的状态。)
  * @param file - 目标文件。
  * @param text - 新内容。
  * @param backupSuffix - 备份后缀。
@@ -164,15 +278,66 @@ function writeAtomic(file, text, backupSuffix, dryRun) {
   let backup = ''
   if (existsSync(file)) {
     const candidate = `${file}${backupSuffix}`
-    if (!existsSync(candidate)) {
-      writeFileSync(candidate, readFileSync(file))
-      backup = candidate
+    writeFileSync(candidate, readFileSync(file))
+    backup = candidate
+  }
+  const temporary = `${file}.install-${process.pid}.tmp`
+  writeFileSync(temporary, text, 'utf8')
+  try {
+    renameSync(temporary, file)
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }) } catch { /* ignore */ }
+    throw error
+  }
+  return backup
+}
+
+/**
+ * F-14 宿主版本自检:**安装前**读宿主版本;包声明了 `engines.dsh` 才比较(本包已不声明,等于跳过)。
+ *
+ * 口径(report findings-09 修正版):安装器**只做安装前预检**。真正的门禁在宿主侧:
+ *   · bundle 路线:宿主加载 profile 时按 `engines.dsh` 拒绝不兼容 bundle;
+ *   · 物化路线:预设挂载时由 preset registry 过兼容性判定,不兼容行被 disabled(不会静默运行)。
+ * 所以这里不替代宿主门禁,只是让"版本不符"在**装之前**就能看见。
+ *
+ * 读不到宿主版本时 **warn 不阻断**(换机/CI/未装桌面版都是合法场景);
+ * 读得到且不满足 → 调用方 exit 2。
+ *
+ * @param {string} enginesRange - `package.json.engines.dsh`(空串 = 不检查)。
+ * @param {object} [env] - 环境变量(默认 `process.env`;测试注入 `DSH_APP_ASAR`)。
+ * @returns {Promise<{status:'ok'|'mismatch'|'unknown', host:string, range:string, reason:string, source:string, path:string}>} 判定。
+ */
+export async function hostVersionSelfCheck(enginesRange, env) {
+  const range = String(enginesRange || '').trim()
+  let helper = null
+  try {
+    helper = await import('./scripts/host-version.mjs')
+  } catch (error) {
+    return {
+      status: 'unknown', host: '', range, source: '',
+      reason: `随包脚本 scripts/host-version.mjs 不可用(${(error && error.message) || error})`,
+      path: '',
     }
   }
-  const temporary = `${file}.install.tmp`
-  writeFileSync(temporary, text, 'utf8')
-  renameSync(temporary, file)
-  return backup
+  const info = helper.detectHostVersion(env || process.env)
+  if (!info || info.version === '') {
+    return {
+      status: 'unknown', host: '', range,
+      reason: (info && info.reason) || '读不到宿主版本',
+      source: (info && info.source) || '',
+      path: (info && info.path) || '',
+    }
+  }
+  if (range === '') {
+    return { status: 'ok', host: info.version, range, reason: '', source: info.source, path: info.path }
+  }
+  if (!helper.satisfiesRange(info.version, range)) {
+    return {
+      status: 'mismatch', host: info.version, range, reason: '',
+      source: info.source, path: info.path,
+    }
+  }
+  return { status: 'ok', host: info.version, range, reason: '', source: info.source, path: info.path }
 }
 
 /**
@@ -181,12 +346,14 @@ function writeAtomic(file, text, backupSuffix, dryRun) {
  * 这个守卫是刻意加的:在此之前本文件一被 `import` 就会解析 argv、复制文件、必要时
  * `process.exit` —— 于是里面的函数一个都测不了。纯逻辑已搬去 `lib/install-patch.mjs`,
  * 这里只负责 argv、文件系统动作与输出。
- * @returns {void}
+ * @returns {Promise<void>}
  */
-function main() {
+async function main() {
   const options = parseArgs(process.argv.slice(2))
   const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
-  const profileDir = options.profile !== undefined ? resolve(options.profile) : join(home, 'profiles', 'web')
+  const profileDir = options.profile !== undefined
+    ? resolveProfileOption(options.profile, home)
+    : join(home, 'profiles', 'web')
   const packageDir = join(profileDir, 'node_modules', PACKAGE_NAME)
   const patchFile = join(profileDir, PROFILE_PATCH_FILENAME)
   const presetRoot = join(profileDir, PRESET_DIR_NAME)
@@ -217,6 +384,32 @@ function main() {
     process.exit(1)
   }
 
+  const packageJson = readJson(join(SOURCE_DIR, 'package.json'))
+
+  // ── F-14 宿主版本自检(安装前预检;--dry-run 同样出结论) ────────────────────
+  // 口径:安装器**只做安装前预检**。真正的门禁在宿主:bundle 路线加载时按 engines.dsh
+  // 拒绝不兼容包;物化路线的预设行在挂载时由 preset registry 过兼容性判定(不兼容被
+  // disabled,不会静默运行)。读不到宿主版本 → warn 不阻断(换机/CI 合法)。
+  const enginesDsh = packageJson.engines && packageJson.engines.dsh ? String(packageJson.engines.dsh) : ''
+  const hostCheck = await hostVersionSelfCheck(enginesDsh)
+  if (hostCheck.status === 'mismatch') {
+    console.error(`\n✗ 宿主版本不满足 engines.dsh:宿主 ${hostCheck.host} / 要求 ${hostCheck.range}`)
+    console.error(`  宿主路径:${hostCheck.path || '(未知)'}(${hostCheck.source || '未知来源'})`)
+    console.error('  这条插件版本无法在这个宿主上正常加载。出路:')
+    console.error('    · 升级 DeepSeek Harness(桌面版/CLI)到满足 engines.dsh 的版本后重跑;')
+    console.error(`    · 或改装与宿主 ${hostCheck.host} 匹配的 dsh-dev-workflow 版本;`)
+    console.error('    · 只想看将写什么可用 --dry-run(同一个自检也会跑,且不写任何文件)。')
+    process.exit(2)
+  }
+  if (hostCheck.status === 'ok') {
+    const hostNote = hostCheck.path ? `(${hostCheck.source})` : ''
+    console.log(hostCheck.range === ''
+      ? `• 宿主版本自检 ✓ 宿主 ${hostCheck.host}${hostNote}(本包未声明 engines.dsh,只报告宿主版本)`
+      : `• 宿主版本自检 ✓ 宿主 ${hostCheck.host} 满足 engines.dsh=${hostCheck.range}${hostNote}`)
+  } else {
+    console.log(`• 宿主版本自检 ⚠️ 跳过:${hostCheck.reason}(不阻断安装)`)
+  }
+
   const patchText = existsSync(patchFile) ? readText(patchFile) : ''
 
   // ── --uninstall:只撤受管段 ────────────────────────────────────────────────
@@ -245,16 +438,20 @@ function main() {
   if (options.skipCopy) {
     console.log('• 跳过铺包(--skip-copy)')
   } else if (options.dryRun) {
+    if (sameDirectory(SOURCE_DIR, packageDir)) {
+      console.log('⚠️ 目标目录就是本包自身(link/junction 安装):真跑 install 会被拒(同源复制);dry-run 仅预览组合层')
+    }
     console.log(`• 将复制 ${DIRS.join('/')} 与包根文件到 ${packageDir}`)
   } else {
-    let copied = 0
-    for (const dir of DIRS) copied += copyDir(join(SOURCE_DIR, dir), join(packageDir, dir))
-    for (const file of FILES) {
-      const from = join(SOURCE_DIR, file)
-      if (existsSync(from)) { writeFileSync(join(packageDir, file), readFileSync(from)); copied += 1 }
+    guardSelfCopy(packageDir)
+    try {
+      const copied = copyPackage(packageDir)
+      const versionNote = packageJson.version ? `(版本 ${packageJson.version})` : ''
+      console.log(`✓ 已原子式复制 ${copied} 个文件${versionNote}→ ${packageDir}`)
+    } catch (error) {
+      console.error(`\n✗ 铺包失败(组合层未改动):${(error && error.message) || error}`)
+      process.exit(1)
     }
-    const version = readJson(join(SOURCE_DIR, 'package.json')).version
-    console.log(`✓ 已复制 ${copied} 个文件(版本 ${version})→ ${packageDir}`)
   }
 
   // ── ② 清理旧痕迹(逐行择除:使用者/DSH 写进来的条目一个都不动) ───────────────
@@ -294,6 +491,11 @@ function main() {
     if (id === 'agent-presets') continue
     if (!afterIds.includes(id)) problems.push(`原有条目 ${id} 在写入后消失了`)
   }
+  // 幂等自证:对将要写出的文件立刻做一次 strip→render,结果必须逐字不变。
+  // 这是旧实现的盲区 —— 受管段里包根正文的顶格注释会被 strip 落下,重跑
+  // 每次追加一份,自证却全部通过(见 findings-03 P2-12)。
+  const roundTrip = upsertManagedSection(stripManagedSection(next.text).text, section.text)
+  if (roundTrip.text !== next.text) problems.push('受管段重跑不稳定:strip→render 后文件内容发生变化(幂等失败)')
   if (problems.length > 0) {
     console.error('\n✗ 写入前的自证未通过,已**放弃写入**(profile 未改动):')
     for (const problem of problems) console.error(`   · ${problem}`)
@@ -326,10 +528,14 @@ function main() {
     console.log('• 没有旧 preset 目录需要留档')
   }
 
-  console.log('\n组合层写入后由 HMR 就地应用(live 的 profile 无需重启);之后:')
+  console.log('\n组合层写入后由 HMR 监听生效(桌面/Web 的 profile 补丁层会热重载;源码 lib/ 不在默认监听范围)之后:')
   console.log(`  1. 新建会话时名册里会出现「工作流模式」(id = ${PRESET_ID});`)
-  console.log('  2. 选中它的会话才装得上那七个工具与 25 份随包技能,别的预设一个字节都不装;')
-  console.log('  3. 验证:plugin_manager list_plugins 里能看到 preset-' + PRESET_ID + ',fiberPhase = active。')
+  console.log('  2. 选中它的会话才装得上那七个工具与 24 份随包技能,别的预设一个字节都不装;')
+  console.log(`  3. 验证**预设可用**:新建会话的预设名册/设置里那张卡片不应有「加载失败」红字;再跑一次 \`node scripts/check-host-contract.mjs\`,退出码 0 = 行列表与宿主 standard 一致。`)
+  console.log(`     注意:plugin_manager list_plugins 里 include:preset-${PRESET_ID} 的 fiberPhase=active 只说明**声明行**挂上了,预设内部挂载失败不会改变它,别当验证。\n`)
+  console.log('  4. 在「工作流模式」会话的第一条消息里贴这句(整段可复制):')
+  console.log('     relay action=kickoff goal="用一句话写清要做什么"')
+  console.log('     之后照回执走;改 lib/ 源码后必须重启 DSH(只有 profile 补丁层走 HMR)。')
   console.log('\n修好 profile 的 pnpm(在 profile 目录跑一次 `pnpm install`)之后,可以改走官方路线:')
   console.log(`  plugin_manager install_bundle(target = ${SOURCE_DIR})  →  node install.mjs --uninstall`)
   if (!options.dryRun && patchText === '') console.log(`\n(原组合层为空,已写成:${EMPTY_PATCH.trim()})`)
@@ -337,4 +543,9 @@ function main() {
 
 const invokedDirectly = process.argv[1] !== undefined
   && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-if (invokedDirectly) main()
+if (invokedDirectly) {
+  main().catch((error) => {
+    console.error(`\n✗ 安装器异常退出:${(error && error.stack) || error}`)
+    process.exit(1)
+  })
+}

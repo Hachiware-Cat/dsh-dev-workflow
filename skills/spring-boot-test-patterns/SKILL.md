@@ -7,27 +7,21 @@ description: >
 
 # Spring Boot Testing Patterns
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/spring-boot-test-patterns/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录,本技能的随包附件(`references/`)都相对那里解析。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/spring-boot-test-patterns/`),默认只在**已激活**项目出现;随包附件(`references/`)相对本技能目录解析。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 ## Overview
 
 Comprehensive guidance for writing robust test suites for Spring Boot applications using JUnit 5, Mockito, Testcontainers, and performance-optimized slice testing patterns.
+
+> **版本口径**:版本相关写法以项目 `build.gradle` / `pom.xml` 的**实际版本**为准(仓库样例项目为 Boot 3.2.11 / JDK 17);`@ServiceConnection` 等 3.5+ 专属写法在下文**显式标注**条件,3.x 用 `@DynamicPropertySource`。
 
 ## When to Use
 
 - Writing unit tests for services or repositories with mocked dependencies
 - Implementing integration tests with real databases via Testcontainers
 - Testing REST APIs with `@WebMvcTest` or MockMvc
-- Configuring `@ServiceConnection` for container management in Spring Boot 3.5+
+- Configuring `@ServiceConnection` for container management(**仅 Spring Boot 3.5+;3.x 用 `@DynamicPropertySource`**)
 
 ## Quick Reference
 
@@ -134,7 +128,7 @@ class UserControllerTest {
 
 ### 4. Testcontainers with `@ServiceConnection`
 
-Configure containers with Spring Boot 3.5+:
+Configure containers(仅 Spring Boot 3.5+;3.x 用 `@DynamicPropertySource` 传 JDBC URL,见下):
 
 ```java
 @TestConfiguration
@@ -261,7 +255,7 @@ See [workflow-patterns.md](references/workflow-patterns.md) for complete end-to-
 ## Best Practices
 
 - **Use the right test type**: `@DataJpaTest` for repositories, `@WebMvcTest` for controllers, `@SpringBootTest` only for full integration
-- **Prefer `@ServiceConnection`** on Spring Boot 3.5+ for cleaner container management over `@DynamicPropertySource`
+- **Prefer `@ServiceConnection`**(仅 Spring Boot 3.5+)for cleaner container management;3.x 用 `@DynamicPropertySource` 传 JDBC URL
 - **Keep tests deterministic**: Initialize all test data explicitly in `@BeforeEach`
 - **Organize by layer**: Group tests by layer to maximize context caching
 - **Reuse Testcontainers** at JVM level (`withReuse(true)` + `$env:TESTCONTAINERS_REUSE_ENABLE = "true"`)

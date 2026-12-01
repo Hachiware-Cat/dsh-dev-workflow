@@ -7,16 +7,8 @@ description: >
 
 # Architecture Diagram Skill
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/architecture-diagram/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录,本技能的随包附件(`templates/`)都相对那里解析。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/architecture-diagram/`),默认只在**已激活**项目出现;随包附件(`templates/`)相对本技能目录解析。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 Generate professional, dark-themed technical architecture diagrams as standalone HTML files with inline SVG graphics. No external tools, no API keys, no rendering libraries — just write the HTML file and open it in a browser.
 
@@ -33,12 +25,14 @@ Generate professional, dark-themed technical architecture diagrams as standalone
 - Physics, chemistry, math, biology, or other scientific subjects
 - Physical objects (vehicles, hardware, anatomy, cross-sections)
 - Floor plans, narrative journeys, educational / textbook-style visuals
-- Hand-drawn whiteboard sketches (consider `excalidraw`)
+- Hand-drawn whiteboard sketches (express them directly as SVG/HTML in this skill's palette instead)
 - Animated explainers (consider an animation skill)
 
 If a more specialized skill is available for the subject, prefer that. If none fits, this skill can also serve as a general SVG diagram fallback — the output will just carry the dark tech aesthetic described below.
 
 Based on [Cocoon AI's architecture-diagram-generator](https://github.com/Cocoon-AI/architecture-diagram-generator) (MIT).
+
+> **只读角色注意**:`review` 档案的 @arch / @qa 都是只读角色(没有 `write` / `edit`)。它们加载本技能时**只做草案与评审**——给出 HTML 结构/组件清单/配色方案与评审意见,交给调度者(主会话)或 ③ 开发落盘;不要尝试写文件,也不要因为写不了盘而判定"技能不可用"。
 
 ## Workflow
 

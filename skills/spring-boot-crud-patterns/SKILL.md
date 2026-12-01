@@ -1,26 +1,18 @@
 ---
 name: spring-boot-crud-patterns
 description: >
-  Spring Boot 3 CRUD 落地范式:领域聚合、JPA 仓库、DTO、Controller,附可跑的生成脚本与模板。
+  Spring Boot CRUD 落地范式(以项目实际版本为准):领域聚合、JPA 仓库、DTO、Controller,附可跑的生成脚本与模板。
   适用场景:按 feature 组织写增删改查接口时(Java/Spring 后端)。
 ---
 
 # Spring Boot CRUD Patterns
 
-> **随包说明**:本技能随 `dsh-dev-workflow` 一起发布(包内 `skills/spring-boot-crud-patterns/`),
-> 只在**已激活**的 dsh-dev-workflow 项目里出现在 DSH 技能目录中。用 `skill` 工具加载它时给出的
-> "Base directory for this skill" 就是它的根目录,本技能的随包附件(`assets/`、`references/`、`scripts/`)都相对那里解析。
->
-> **工具名**:本文一律用 **DSH 的工具名** —— `read` / `write` / `edit` / `glob` / `grep` / `pwsh` /
-> `todo_write` / `subagent` / `web_fetch` / `skill`。若在别处见过 `Read`、`Bash`、`Terminal`、
-> `search_files`、`Task` 这类写法,按上面这些名字理解即可 —— 照抄它们调用会失败。
-> ⚠️ **`pwsh` 只是工具名:DSH 的 `pwsh` 底层是 Windows PowerShell 5.1(没有 PowerShell 7)** —— `&&` / `||` /
-> `??` / 三元运算符不可用,`grep` / `tail` / `which` / `head` / `sed` / `awk` 这些 POSIX 程序也
-> 不存在:改用 `Select-String` / `Select-Object -Last` / `Get-Command`。沙箱另禁管道 stdio(`EPERM`)。
+> **随包说明**:随 `dsh-dev-workflow` 发布(包内 `skills/spring-boot-crud-patterns/`),默认只在**已激活**项目出现;随包附件(`references/`、`scripts/`、`assets/`)相对本技能目录解析。
+> **工具名**:本文用 DSH 工具名(见宿主工具表);见到 `Read`/`Bash`/`Terminal` 等写法按同名工具理解。环境约束(PowerShell 5.1/编码/沙箱)见系统提示 `ENV_NOTES`。
 
 ## Overview
 
-Provides complete CRUD workflows for Spring Boot 3.5+ services using feature-focused architecture. Creates and validates domain aggregates, JPA repositories, application services, and REST controllers with proper separation of concerns. Defer detailed code listings to reference files for progressive disclosure.
+Provides complete CRUD workflows for Spring Boot services using feature-focused architecture. **版本相关写法以项目 `build.gradle`/`pom.xml` 的实际版本为准(仓库样例项目为 Boot 3.2.11 / JDK 17);3.5+ 专属写法会在下文显式标注。** Creates and validates domain aggregates, JPA repositories, application services, and REST controllers with proper separation of concerns. Defer detailed code listings to reference files for progressive disclosure.
 
 ## When to Use
 

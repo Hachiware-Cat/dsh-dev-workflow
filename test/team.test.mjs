@@ -1,0 +1,84 @@
+/**
+ * team.js 单测:Agent Teams 任务板薄适配。
+ *
+ * 只做三件事:能力探测、建任务、reassign。任何一步失败都只回 error,不影响派角色。
+ */
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { createTeamBoard } from '../lib/team.js'
+
+function makeCtx(over = {}) {
+  const calls = { createTask: [], updateTask: [], listTasks: 0 }
+  const modes = { enabled: true, create: 'ok', update: 'ok' }
+  const tasks = [{ id: 't1', revision: 1, subject: 'S', status: 'pending', ready: true, blockedBy: [], writeScopes: [], writeScopeWarnings: [] }]
+  const svc = {
+    isEnabled: () => modes.enabled,
+    async createTask(root, request) {
+      calls.createTask.push(request)
+      if (modes.create === 'throw') throw new Error('TEAM_DISABLED')
+      return { id: 't1', revision: 1 }
+    },
+    async updateTask(root, request) {
+      calls.updateTask.push(request)
+      if (modes.update === 'throw') throw new Error('TEAM_TASK_UNAUTHORIZED')
+      return Object.assign({}, tasks[0], { revision: 2, ownerId: request.owner })
+    },
+    listTasks: () => { calls.listTasks += 1; return tasks },
+    ...(over.svc || {}),
+  }
+  return { ctx: { get: (n) => (n === 'agentTeams' ? svc : null) }, calls, modes }
+}
+
+test('team:服务缺失/Team 未启用 → enabled=false,不建任务', async () => {
+  const none = createTeamBoard({ ctx: { get: () => null } })
+  assert.equal(none.available(), false)
+  assert.equal(none.enabled({ id: 'main' }), false)
+  const r = await none.createTask({ id: 'main' }, { subject: 'x', description: 'y' })
+  assert.equal(r.enabled, false)
+  assert.match(r.error, /agentTeams/)
+
+  const { ctx } = makeCtx()
+  const b = createTeamBoard({ ctx })
+  ctx.get('agentTeams').isEnabled = () => false
+  assert.equal(b.enabled({ id: 'main' }), false)
+  const r2 = await b.createTask({ id: 'main' }, { subject: 'x', description: 'y' })
+  assert.equal(r2.enabled, false)
+  assert.match(r2.error, /未启用/)
+})
+
+test('team:createTask 截断 subject/description、带 writeScopes;assign 用 reassign', async () => {
+  const { ctx, calls } = makeCtx()
+  const b = createTeamBoard({ ctx })
+  const root = { id: 'main' }
+  const created = await b.createTask(root, {
+    subject: 'S'.repeat(300),
+    description: 'D'.repeat(20000),
+    writeScopes: ['src/a', 'docs/b'],
+  })
+  assert.equal(created.enabled, true)
+  assert.equal(created.task.id, 't1')
+  assert.equal(calls.createTask[0].subject.length, 200)
+  assert.equal(calls.createTask[0].description.length, 16384)
+  assert.deepEqual(calls.createTask[0].writeScopes, ['src/a', 'docs/b'])
+  const assigned = await b.assign(root, created.task, 'child-1')
+  assert.equal(assigned.ok, true)
+  assert.equal(calls.updateTask[0].action, 'reassign')
+  assert.equal(calls.updateTask[0].owner, 'child-1')
+  assert.equal(calls.updateTask[0].expectedRevision, 1)
+})
+
+test('team:updateTask 失败只回 error;summary 统计状态/ready', async () => {
+  const { ctx, modes } = makeCtx()
+  const b = createTeamBoard({ ctx })
+  modes.update = 'throw'
+  const created = await b.createTask({ id: 'main' }, { subject: 'x', description: 'y' })
+  const assigned = await b.assign({ id: 'main' }, created.task, 'child-1')
+  assert.equal(assigned.ok, false)
+  assert.match(assigned.reason, /TEAM_TASK_UNAUTHORIZED/)
+  const s = b.summary({ id: 'main' })
+  assert.equal(s.enabled, true)
+  assert.equal(s.total, 1)
+  assert.equal(s.ready, 1)
+  assert.equal(s.tasks[0].id, 't1')
+})
