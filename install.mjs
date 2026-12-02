@@ -80,7 +80,7 @@ const DIRS = ['lib', 'skills', 'examples', 'scripts']
 
 /** 逐个复制的包根文件。只列运行时用得上的:`package.json` 是包元数据(0.0.4 起声明版本号;宿主版本门禁仍不声明),`cordis.patch.yml`
  *  是唯一组合行来源,几份 md 是随包文档,`install.mjs` 自己也要在副本里能跑。 */
-const FILES = ['package.json', 'cordis.patch.yml', 'README.md', '使用说明.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'install.mjs']
+const FILES = ['package.json', 'cordis.patch.yml', 'README.md', '使用说明.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'LICENSE', 'install.mjs']
 
 /** 写受管段时,附在注释头里的「为什么走物化这条路」。 */
 const MATERIALIZE_REASON = [
@@ -161,6 +161,17 @@ export function resolveProfileOption(value, home) {
 }
 
 /**
+ * 默认 profile(P-02):`$DSH_PROFILE` 优先,其次 `web`。
+ * 支持裸名与路径两种写法(与 `--profile` 同口径);空值视为未设置。
+ * 导出供测试:`DSH_PROFILE` 的语义不能在两条入口上漂移。
+ */
+export function resolveDefaultProfile(env, home) {
+  const e = env || {}
+  const raw = String(e.DSH_PROFILE === undefined || e.DSH_PROFILE === null ? '' : e.DSH_PROFILE).trim()
+  return resolveProfileOption(raw === '' ? 'web' : raw, home)
+}
+
+/**
  * 同源守卫:目标目录若就是本包自身(link/junction 安装),复制会变成
  * `copyDir(源, 源)` 的无限递归 —— 直接拒绝并给出照做得到的出路。
  * @param {string} targetDir - `<profile>/node_modules/dsh-dev-workflow`。
@@ -224,11 +235,13 @@ export function expectedCopyCount() {
  * @param {string} targetDir - `<profile>/node_modules/dsh-dev-workflow`。
  * @returns {number} 复制的文件数。
  */
-export function copyPackage(targetDir) {
+export function copyPackage(targetDir, options) {
+  const opts = options || {}
   const parent = dirname(targetDir)
   mkdirSync(parent, { recursive: true })
   const temporary = `${targetDir}.install-tmp-${uniqueSuffix()}`
   let copied = 0
+  let previousKept = ''
   try {
     for (const dir of DIRS) {
       const from = join(SOURCE_DIR, dir)
@@ -256,12 +269,16 @@ export function copyPackage(targetDir) {
       if (previous !== '') renameSync(previous, targetDir)
       throw error
     }
-    if (previous !== '') fs.rmSync(previous, { recursive: true, force: true })
+    if (previous !== '') {
+      // P-02:调用方要"组合层写失败就回滚整包"时保留旧目录;否则照旧立即删。
+      if (opts.keepPrevious === true) previousKept = previous
+      else fs.rmSync(previous, { recursive: true, force: true })
+    }
   } catch (error) {
     try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* ignore */ }
     throw error
   }
-  return copied
+  return opts.keepPrevious === true ? { copied, previous: previousKept } : copied
 }
 
 /**
@@ -353,7 +370,7 @@ async function main() {
   const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
   const profileDir = options.profile !== undefined
     ? resolveProfileOption(options.profile, home)
-    : join(home, 'profiles', 'web')
+    : resolveDefaultProfile(process.env, home)
   const packageDir = join(profileDir, 'node_modules', PACKAGE_NAME)
   const patchFile = join(profileDir, PROFILE_PATCH_FILENAME)
   const presetRoot = join(profileDir, PRESET_DIR_NAME)
@@ -434,27 +451,9 @@ async function main() {
 
   const beforeIds = listEntryIds(patchText)
 
-  // ── ① 铺包 ──────────────────────────────────────────────────────────────────
-  if (options.skipCopy) {
-    console.log('• 跳过铺包(--skip-copy)')
-  } else if (options.dryRun) {
-    if (sameDirectory(SOURCE_DIR, packageDir)) {
-      console.log('⚠️ 目标目录就是本包自身(link/junction 安装):真跑 install 会被拒(同源复制);dry-run 仅预览组合层')
-    }
-    console.log(`• 将复制 ${DIRS.join('/')} 与包根文件到 ${packageDir}`)
-  } else {
-    guardSelfCopy(packageDir)
-    try {
-      const copied = copyPackage(packageDir)
-      const versionNote = packageJson.version ? `(版本 ${packageJson.version})` : ''
-      console.log(`✓ 已原子式复制 ${copied} 个文件${versionNote}→ ${packageDir}`)
-    } catch (error) {
-      console.error(`\n✗ 铺包失败(组合层未改动):${(error && error.message) || error}`)
-      process.exit(1)
-    }
-  }
-
-  // ── ② 清理旧痕迹(逐行择除:使用者/DSH 写进来的条目一个都不动) ───────────────
+  // ── ① 先算组合层:清理旧痕迹 + 物化 preset + 落盘前自证 ─────────────────────
+  // P-02:渲染与自证都只读,放在**铺包之前** —— 自证失败时 profile 一个字节都没改,
+  // 文案"profile 未改动"才与事实一致。
   //
   // 两步,顺序固定:
   //   ① 先摘**我们自己**的声明块(哨兵 + 说明头 + 那一个 `- insert:`);
@@ -474,11 +473,9 @@ async function main() {
     console.log(`• 摘掉旧版本的死行:${DEAD_ROSTER_ROW_ID}(新版本的名册行已改名 agent-preset-registry)`)
   }
 
-  // ── ③ 物化声明式 preset ─────────────────────────────────────────────────────
   const section = renderPresetSection(packagePatchText, { reason: MATERIALIZE_REASON.join('\n') })
   const next = upsertManagedSection(working, section.text)
 
-  // ── ④ 落盘前的自证 ──────────────────────────────────────────────────────────
   const afterIds = listEntryIds(next.text)
   const problems = []
   const occurrences = next.text.split('\n')
@@ -502,6 +499,31 @@ async function main() {
     process.exit(1)
   }
 
+  // ── ② 铺包(事务化:P-02) ────────────────────────────────────────────────────
+  // 新包先落到临时目录再整体换入;旧包留档到组合层写成功之后才删。
+  let packageRollback = ''
+  let copiedPackage = false
+  if (options.skipCopy) {
+    console.log('• 跳过铺包(--skip-copy)')
+  } else if (options.dryRun) {
+    if (sameDirectory(SOURCE_DIR, packageDir)) {
+      console.log('⚠️ 目标目录就是本包自身(link/junction 安装):真跑 install 会被拒(同源复制);dry-run 仅预览组合层')
+    }
+    console.log(`• 将复制 ${DIRS.join('/')} 与包根文件到 ${packageDir}`)
+  } else {
+    guardSelfCopy(packageDir)
+    try {
+      const result = copyPackage(packageDir, { keepPrevious: true })
+      copiedPackage = true
+      packageRollback = String((result && result.previous) || '')
+      const versionNote = packageJson.version ? `(版本 ${packageJson.version})` : ''
+      console.log(`✓ 已原子式复制 ${(result && result.copied) || 0} 个文件${versionNote}→ ${packageDir}`)
+    } catch (error) {
+      console.error(`\n✗ 铺包失败(组合层未改动):${(error && error.message) || error}`)
+      process.exit(1)
+    }
+  }
+
   console.log(`• 受管段:${next.mode === 'replaced' ? '替换已有段' : '追加'}(声明 ${PRESET_ROW_ID},正文取自包根 cordis.patch.yml)`)
   if (options.dryRun) {
     console.log('\n--- 将写入的受管段 ---------------------------------------------')
@@ -509,8 +531,32 @@ async function main() {
     console.log('----------------------------------------------------------------')
     console.log(`\n(preview)组合层将含 ${afterIds.length} 条顶层条目:${afterIds.join(', ')}`)
   } else {
-    const backup = writeAtomic(patchFile, next.text, '.install-dsh-dev-workflow.bak', false)
-    console.log(`✓ 已写入组合层${backup === '' ? '(原文件此前已备份过)' : `(原文件备份为 ${backup.replace(`${profileDir}\\`, '')})`}`)
+    try {
+      const backup = writeAtomic(patchFile, next.text, '.install-dsh-dev-workflow.bak', false)
+      console.log(`✓ 已写入组合层${backup === '' ? '(原文件此前已备份过)' : `(原文件备份为 ${backup.replace(`${profileDir}\\`, '')})`}`)
+      // 组合层成功 → 才把旧包留档删掉;失败则回滚整包(见 catch)。
+      if (packageRollback !== '') {
+        try { fs.rmSync(packageRollback, { recursive: true, force: true }) } catch { /* 留档删不掉不影响安装 */ }
+        packageRollback = ''
+      }
+    } catch (error) {
+      let rolled = '未改动'
+      if (copiedPackage) {
+        try {
+          fs.rmSync(packageDir, { recursive: true, force: true })
+          if (packageRollback !== '') {
+            renameSync(packageRollback, packageDir)
+            packageRollback = ''
+            rolled = '已回滚到旧包版本'
+          } else {
+            rolled = '已删除本次铺的包(此前无旧包)'
+          }
+        } catch { rolled = '回滚失败(需要人工处理)' }
+      }
+      console.error(`\n✗ 组合层写入失败:${(error && error.message) || error}`)
+      console.error(`   profile 包目录:${rolled};组合层文件保持安装前内容(写入走临时文件+改名)`)
+      process.exit(1)
+    }
   }
 
   // ── ⑤ 旧 preset 目录留档(现在没有任何代码读它) ─────────────────────────────
@@ -530,7 +576,7 @@ async function main() {
 
   console.log('\n组合层写入后由 HMR 监听生效(桌面/Web 的 profile 补丁层会热重载;源码 lib/ 不在默认监听范围)之后:')
   console.log(`  1. 新建会话时名册里会出现「工作流模式」(id = ${PRESET_ID});`)
-  console.log('  2. 选中它的会话才装得上那七个工具与 24 份随包技能,别的预设一个字节都不装;')
+  console.log('  2. 选中它的会话才装得上本插件的工具与 24 份随包技能,别的预设一个字节都不装;')
   console.log(`  3. 验证**预设可用**:新建会话的预设名册/设置里那张卡片不应有「加载失败」红字;再跑一次 \`node scripts/check-host-contract.mjs\`,退出码 0 = 行列表与宿主 standard 一致。`)
   console.log(`     注意:plugin_manager list_plugins 里 include:preset-${PRESET_ID} 的 fiberPhase=active 只说明**声明行**挂上了,预设内部挂载失败不会改变它,别当验证。\n`)
   console.log('  4. 在「工作流模式」会话的第一条消息里贴这句(整段可复制):')

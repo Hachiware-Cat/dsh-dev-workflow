@@ -8,7 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import * as ip from '../lib/install-patch.mjs'
-import { resolveProfileOption } from '../install.mjs'
+import { resolveProfileOption, resolveDefaultProfile, copyPackage } from '../install.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const PACKAGE_PATCH = fs.readFileSync(path.join(ROOT, 'cordis.patch.yml'), 'utf8').replace(/\r\n/g, '\n')
@@ -97,4 +97,33 @@ test('空壳/坏文本的判据:hasNoEntry 与 listEntryIds', () => {
   assert.equal(ip.hasNoEntry('# only comments\n[]\n'), true)
   assert.equal(ip.hasNoEntry('- id: x\n  config: {}\n'), false)
   assert.deepEqual(ip.listEntryIds('- id: a\n  config: {}\n- id: b\n'), ['a', 'b'])
+})
+
+test('P-02:默认 profile 读 $DSH_PROFILE,空值回落 web', () => {
+  const home = path.join(path.sep === '\\' ? 'C:\\' : '/', 'fake-home')
+  assert.equal(resolveDefaultProfile({}, home), path.join(home, 'profiles', 'web'))
+  assert.equal(resolveDefaultProfile({ DSH_PROFILE: 'desktop' }, home), path.join(home, 'profiles', 'desktop'))
+  const abs = path.resolve(ROOT)
+  assert.equal(resolveDefaultProfile({ DSH_PROFILE: abs }, home), abs)
+  assert.equal(resolveDefaultProfile({ DSH_PROFILE: '   ' }, home), path.join(home, 'profiles', 'web'))
+})
+
+test('P-02:LICENSE 随包复制;copyPackage 的 keepPrevious 保留旧包供回滚', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-install-'))
+  try {
+    const target = path.join(tmp, 'node_modules', 'dsh-dev-workflow')
+    const first = copyPackage(target)
+    assert.equal(typeof first, 'number')
+    assert.ok(first > 0)
+    assert.ok(fs.existsSync(path.join(target, 'LICENSE')), 'LICENSE 必须随包复制')
+    fs.writeFileSync(path.join(target, 'MARK-OLD.txt'), 'old')
+    const second = copyPackage(target, { keepPrevious: true })
+    assert.equal(typeof second, 'object')
+    assert.ok(second.previous && fs.existsSync(second.previous), '旧包留档必须存在')
+    assert.ok(fs.existsSync(path.join(second.previous, 'MARK-OLD.txt')), '留档里是旧包内容')
+    assert.equal(fs.existsSync(path.join(target, 'MARK-OLD.txt')), false, '新包不继承旧文件')
+    fs.rmSync(second.previous, { recursive: true, force: true })
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 })

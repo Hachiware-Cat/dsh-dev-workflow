@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.1.0 (2026-12-02) — 产品化:工具面合并 / Token 预算 / 技能可见性 / 可观测性
+
+> 对应修复路线 WP-16 ~ WP-19(0.1.0 产品化批),并**提前落地**原计划 0.1.1 的 WP-20/21/22 与 WP-23 文档同步(见文末)。工具面从"七/八个工具"收敛为 **4 个工具面 + 5 个 deprecated 旧名**。
+
+### 工具面合并(破坏性变更入口)
+
+- **4 个工具面**:`relay` / `relay_spawn` / `workflow_state` / `api_contract`。
+- **`workflow_state(action=status|load|save|use|approve)` 成为唯一入口**(WP-16):参数是旧五个工具的并集,每个调用只用一个 action;写类 action(`save`/`use`/`approve`)在合并入口的执行期再做只读判定,白名单不能借合并名把写带过去。
+- **旧五个名字保留 thin wrapper**:`workflow_state_status` / `_load` / `_save` / `_use` / `_approve` 描述以 `[deprecated] 用 workflow_state(action=…)` 开头,参数与合并入口相同,**0.2.0 删除**。
+- **`relay action=help`**:一页 12 个业务 action 各一行示例,不解析项目根/档案/激活门;`relay` 的工具枚举共 **13 个 action**(12 业务 + help)。`from`/`to`/`release from` 接受行首 `@` 并归一;`from` 与调用者登记身份不符回 `from_spoofed`(只有主会话可代他人记账,且不建被代角色的等待边)。
+- **status 分工写清**:`relay action=status` 是协调面(通道/等待/台账),`workflow_state action=status` 是项目面(门/阶段/待办/健康);后者不再自称"开工第一步",开工入口统一为 `relay action=kickoff`。
+
+### Token 预算(WP-17)
+
+- **`workflow_state_load` 默认只回小节**:不再同时回"小节 + 全文摘要";`full=true` 才回 `summary`(`summaryElided`/`summaryTotal` 同出),消掉"算了不渲染"的浪费。
+- **`save` / `ledger` 回落有 `full` 逃生阀**:插件直写失败且正文 > **8000 字符**时默认只回摘要 + 写盘指令(台账另附最近 5 行摘要预览);要全文传 `full=true`。两处共用 `FALLBACK_FULL_CHARS=8000`,避免口径漂移。
+- **`api_contract` 的 `guide`/`checklist` 默认 `brief=true`**:只回目录/关键段;逐条核对传 `brief=false` 回全文。只压缩展示,不改 lint 判定与模板写入。
+- **新增 `scripts/measure-tokens.mjs`**(WP-17/T-01/T-02/T-03):统计工具定义/schema、技能目录、每角色固定文本、回执样本,三项阈值任一不满足 exit 1;可进 CI。实测:工具定义 active **6500 B** / 阈值 6.5 KB,技能目录 **5394 B** / 阈值 5.6 KB,最重子会话固定脚手架 **2848 token** / 阈值 3.8k —— **三项 PASS**。
+
+### 技能可见性与可观测性(WP-18 / WP-19)
+
+- **`status` 增加 `health` 段**:`store`(可写/锁存/错误/字节)、`profiles`(解析失败/无效字段数)、`team`(任务板错误/失败次数)、`skills`(随包技能是否注册/原因);与 `relay action=status` 同源。健康时一行 `健康检查:✓`,任一失败点名,不再"0 条/正常"。
+- **技能提示**:24 份中 **11 份栈专属技能**无法按项目栈过滤(宿主 `SkillProvider.list` 只收 cwd);`status` 提示"按需加载即可(与本项目无关的忽略)"。`ambiguous`/`roleSkills:"always"` 在状态面如实生效。
+- **`profiles.json` 诊断**:每次调用重读,解析失败保留上次成功表并点名;`limit`/`windowMs`/`waitTimeoutMs` 非负校验,无效字段逐条上报。
+- **`api_contract status` 与 `verdict` 分离**;`save` 的 `written` 与 `status` 分离,回执首行明确"成功/失败/仅渲染"。
+
+### 提前落地(原计划 0.1.1)
+
+> 本批与工具面改动同文件、共享同一组回归,单批发布更易验证;因此把 WP-20/21/22/23 中不改变语义的部分提前到 0.1.0。
+
+- **WP-20 架构拆分**:`utils.js` 约 **3005 行 → 220 行**,拆成 4 个子模块——`lib/text.js`(文本/路径/码点截断)、`lib/relay/coordinator.js`(等待图/熔断/去重纯逻辑)、`lib/state/doc.js`(状态文档解析/渲染/需求 marker)、`lib/api/lint.js`(契约扫描/lint/覆盖面);`utils.js` 保留**兼容 re-export**,既有 import 不破。
+- **WP-22 安装/CI**:安装器**事务化**(先落临时目录、校验后整体换入;组合层写失败回滚旧包)、`LICENSE` 随包复制、默认 profile 读 **`$DSH_PROFILE`**(空值回落 `web`);新增 `scripts/preflight.mjs`(单测 + 宿主契约 + Token + 文档一致性)与 `.github/workflows/preflight.yml`(无宿主的机器显式跳过并标黄,不冒充绿),新增 `scripts/check-docs.mjs` 防计数漂移。
+- **WP-23 文档**:README 增加「10 分钟上手」与一页工具/action 对照、Token 实测表、English summary;使用说明拆「快速上手 / 参考 / 排障」三层并把 10 条常见错误置顶;明确 `profiles.json` 在工作区外/沙箱拒写/需用户终端操作、改 `lib/` 必须重启 DSH。
+- **WP-21/P-03 注释瘦身**:`cordis.patch.yml` 的纯注释外移到 `docs/preset-notes.md`(含原文件头、分段注释、快照同步纪律);组合层只留一行文件头 + 有效 YAML,**行列表/缩进/内容一字未改**,`check-host-contract --require` 仍 OK。
+
+### 文档与验证
+
+- `README.md` / `使用说明.md` 顶部版本、工具计数、Token 数字、`--app <path>`/`--require` 写法、熔断 8/12 口径全部对齐代码;`docs/preset-notes.md` 新建。
+- 全量 **402/402 测试通过**(0 fail / 0 skip);`node scripts/measure-tokens.mjs` 三项阈值 PASS;`node scripts/check-host-contract.mjs --require` 结果 **OK(0 项告警)**。
+
 ## 0.1.0-alpha (2026-12-02) — 流程:独立审批 / 需求门证据 / 机器可读阶段
 
 > 对应修复路线 WP-12 + WP-13(0.1.0-alpha)。D-1/D-6 已在 0.0.7 提前落地,本版补齐独立审批与阶段。

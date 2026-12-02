@@ -571,6 +571,32 @@ test('api_contract:guide/template/checklist 基本自证字段不丢', async (t)
   assert.equal(invalid.status, 'invalid_action')
 })
 
+test('WP-17: guide/checklist 默认 brief(只回目录/关键段);brief=false 才回全文', async (t) => {
+  const root = tmpRoot(t)
+  const { rt } = fakeApiRt(root)
+  const api = createApiTool({ rt })
+  const guideBrief = await api.tool.execute({ action: 'guide' })
+  const guideFull = await api.tool.execute({ action: 'guide', brief: false })
+  assert.equal(guideBrief.brief, true)
+  assert.equal(guideFull.brief, false)
+  assert.ok(guideBrief.text.length < guideFull.text.length, '默认必须比全文短')
+  assert.ok(guideBrief.text.includes('API 契约'), '目录标题不能丢')
+  assert.ok(guideBrief.text.includes('brief=false'), '必须告诉模型怎么拿全文')
+  assert.ok(guideFull.text.includes('范式') && guideFull.text.includes('接下来'))
+
+  const checklistBrief = await api.tool.execute({ action: 'checklist' })
+  const checklistFull = await api.tool.execute({ action: 'checklist', brief: false })
+  assert.equal(checklistBrief.brief, true)
+  assert.equal(checklistFull.brief, false)
+  assert.ok(checklistBrief.text.length < checklistFull.text.length)
+  assert.ok(checklistBrief.text.includes('质量清单'))
+  assert.ok(checklistFull.text.includes('判据'))
+  // 默认 brief 不能改变 lint 判定/字段
+  const lint = await api.tool.execute({ action: 'lint' })
+  assert.equal(lint.verdict, 'no_specs')
+  assert.equal(lint.brief, undefined)
+})
+
 test('api_contract lint:S9 findings 默认内联 40 条(单一常量来源)+ full=true 看全', async (t) => {
   const root = tmpRoot(t)
   // 每份都缺 info.version 且缺 servers/security → 每份产出多条 findings

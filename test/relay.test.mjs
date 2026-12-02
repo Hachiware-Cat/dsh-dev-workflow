@@ -1526,3 +1526,71 @@ test('E-05: status.health 聚合 store/profiles/team 失败,render 出健康检�
     assert.match(text, /team:TEAM_TASKS_UNAVAILABLE/)
   } finally { h.cleanup() }
 })
+
+// ── WP-16 help / @ 归一 / WP-17 台账回落 ─────────────────────────────────────
+
+test('WP-16: relay action=help 给 12 个 action 各一行示例,不解析项目状态', async () => {
+  const h = build()
+  try {
+    // 故意不 seed 角色绑定/不建项目:help 仍必须可用
+    const res = await call(h, { action: 'help' })
+    assert.equal(res.status, 'help')
+    assert.equal(res.examples.length, 12)
+    assert.deepEqual(res.actions.sort(), [
+      'arbitrate', 'archive', 'cleanup', 'deactivate', 'kickoff', 'ledger',
+      'profile', 'providers', 'presets', 'release', 'send', 'status',
+    ].sort())
+    for (const row of res.examples) {
+      assert.equal(typeof row.example, 'string')
+      assert.match(row.example, /^relay action=/)
+    }
+    const text = render(h, res)
+    assert.match(text, /relay help/)
+    for (const row of res.examples) assert.ok(text.includes(`${row.action}: `), `help 缺少 ${row.action}`)
+    assert.equal(h.tool.parameters.properties.action.enum.includes('help'), true)
+  } finally { h.cleanup() }
+})
+
+test('WP-16: to/from 接受 @ 前缀并归一;错误回执点名归一结果', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const dry = await call(h, { to: '@arch', msg: '问题', noDeliver: true }, h.exec)
+    assert.equal(dry.to, 'arch', 'to=@arch 应归一成 arch')
+    assert.equal(dry.from, '(主会话)')
+    const asRole = await call(h, { from: '@arch', to: '@pm', msg: '回答', noDeliver: true }, h.execFor('role-arch'))
+    assert.equal(asRole.from, 'arch')
+    assert.equal(asRole.to, 'pm')
+    const badTo = await call(h, { to: '@nobody', msg: 'x' })
+    assert.equal(badTo.status, 'role_not_in_profile')
+    assert.equal(badTo.role, 'nobody')
+    assert.match(String(badTo.note), /已归一为 "nobody"/)
+    const badFrom = await call(h, { from: '@nobody', to: 'pm', msg: 'x' }, h.execFor('role-arch'))
+    assert.equal(badFrom.status, 'from_spoofed')
+    assert.match(String(badFrom.note), /已按 @ 前缀归一为 "nobody"/)
+  } finally { h.cleanup() }
+})
+
+test('WP-17: ledger 回落正文超 8000 字 → 默认只回摘要+写盘指令;full=true 才回全文', async () => {
+  const h = build()
+  try {
+    for (let i = 1; i <= 200; i += 1) {
+      h.store.pushLedger(h.slot, {
+        ts: '2026-12-02 10:00:00', from: i % 2 ? 'pm' : 'be', to: i % 2 ? 'be' : 'pm',
+        status: '✅ 已转发', note: 'relay action=send', summary: `第 ${i} 行:${'契约/实现/测试往返结论'.repeat(4)}`,
+      })
+    }
+    h.rt.writeWorkspace = async () => ({ ok: false, code: 'EPERM', reason: 'denied' })
+    const res = await call(h, { action: 'ledger' })
+    assert.equal(res.documentText, undefined, '超阈值默认不贴全文')
+    assert.equal(res.documentTextOmitted, true)
+    assert.ok(res.documentChars > 8000)
+    assert.ok(Array.isArray(res.preview) && res.preview.length === 5, '省全文时至少回最近 5 行摘要')
+    assert.match(String(res.note), /full=true/)
+    assert.match(render(h, res), /全文已省略/)
+    const full = await call(h, { action: 'ledger', full: true })
+    assert.equal(full.documentTextOmitted, undefined)
+    assert.ok(String(full.documentText).length > 8000)
+    assert.equal(full.documentChars, res.documentChars)
+  } finally { h.cleanup() }
+})

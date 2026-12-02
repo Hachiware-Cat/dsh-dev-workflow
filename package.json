@@ -1,8 +1,8 @@
 {
   "name": "dsh-dev-workflow",
-  "version": "0.1.0-alpha",
+  "version": "0.1.0",
   "type": "module",
-  "description": "DSH 插件:七个模型工具 + 24 份随包技能 + 三份内置角色档案(可自定义)。角色=同一棵 subagent 树里的会话,Agent Teams 任务板接入;状态文档/台账由插件按 sandboxPolicy 直接落盘,失败回落会话 write。详见 README.md。",
+  "description": "DSH 插件:4 个工具面(relay / relay_spawn / workflow_state / api_contract)+ 5 个 deprecated 旧名 + 24 份随包技能 + 三份内置角色档案(可自定义)。角色=同一棵 subagent 树里的会话,Agent Teams 任务板接入;状态文档/台账由插件按 sandboxPolicy 直接落盘,失败回落会话 write。详见 README.md。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -21,7 +21,11 @@
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:node": "node --test --experimental-test-isolation=none \"test/*.test.mjs\"",
-    "check:host": "node scripts/check-host-contract.mjs"
+    "check:host": "node scripts/check-host-contract.mjs",
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:preset": "node scripts/sync-preset.mjs --check",
+    "measure:tokens": "node scripts/measure-tokens.mjs",
+    "preflight": "node scripts/preflight.mjs"
   },
   "files": [
     "lib",

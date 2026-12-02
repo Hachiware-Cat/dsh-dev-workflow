@@ -1,42 +1,4 @@
-# dsh-dev-workflow 的 bundle 层:**声明本插件自带的那一个 agent preset**。
-#
-# ⚠️ 本文件曾是一个**空数组**。那是「目录式 preset」时代的写法:preset 本体是
-#    `<profile>/agent-presets/dsh-dev-workflow/{preset.yml,agent.cordis.yml}`,由 install.mjs
-#    铺进去,再按 id 覆盖名册行 `agent-presets` 的 `config.roots` 把 profile 私有根挂上。
-#    那时这里插任何行都等于把工具挂给**每个**会话,所以刻意留空。
-#
-#    DSH 0.1.7-alpha.1 起,preset 改为**声明式**:
-#      · 名册行是 `agent-preset-registry`,config 只收 `default` / `selectedDefault` /
-#        `modeSelectionEnabled` —— **没有 `roots`**;registry 既不扫目录、也不接受 preset 路径;
-#      · 一个 preset = 一行 `@deepseek-ai/dsh-agent-preset`,`config.plugins` 就是它的行列表。
-#    旧目录与旧 roots 段因此**全部作废**,没有兼容层,也没有自动迁移 —— 必须搬到这里。
-#
-# 于是「本插件唯一的组合行」从 preset 目录搬到了这里:
-#   `config.plugins` 的最后一行把自己(main = lib/feature.js)挂进该 preset 的 standing scope,
-#   注册进**那个预设的层** —— 只有选中 dsh-dev-workflow 的会话才装得上七个工具与 24 份随包
-#   技能,别的预设的会话一个字节都不装,从没开过该预设的宿主进程根本不会 import
-#   lib/feature.js。宿主平面**没有**常驻行,设置里也**没有**总开关。
-#
-# 行列表的**绝大多数行** = 随包 standard 预设的快照(它随 DSH 版本变,同步纪律见
-# `plugins:` 段首的注释);只有 persona 段落与最后一行的 dsh-dev-workflow 是本预设
-# 自己的写法。下面保留旧 agent.cordis.yml 的文件头 —— 那个 realm 规则仍然成立。
-#
-# This file is an AGENT-PLANE composition. The roster mounts it ONCE under a
-# standing scope; every session naming it joins by scope parentage, so the
-# tools and prompt sections registered here cover each joined agent while a
-# session's own state stays keyed per Session/Agent inside the plugins. The
-# host composition (`base.cordis.yml` + `web.cordis.yml`) keeps everything a
-# preset must not own: the registries themselves, the sandbox and approval
-# stack, persistence, and the model route.
-#
-# A service row here MUST sit inside a group carrying an `isolate` realm.
-# Without one it publishes into the root realm, where it is process-global —
-# another preset publishing the same name collides, and a host reader would
-# resolve one preset's instance for every session; `dsh-agent-presets` rejects
-# that at mount. `true` means an entry-local realm: this standing mount's own
-# private instance, apart from every other preset's. (A shared label does NOT
-# pool instances — `provide()` throws on the second registration under the
-# same realm symbol; labels join REALMS, and are not what this file needs.)
+# dsh-dev-workflow 的 bundle 层:唯一组合行(声明 preset-dsh-dev-workflow)。注释与同步纪律见 docs/preset-notes.md;有效 YAML 行与宿主 standard 快照的对照由 scripts/check-host-contract.mjs 校验。
 
 - insert:
     - id: preset-dsh-dev-workflow
@@ -47,51 +9,13 @@
         description: '进入预设的会话自动激活当前项目的多角色协作流程（relay 互呼 / 流程状态 / API 契约）'
         order: 5
         plugins:
-          # ⚠️ 下面的行列表 = **当前宿主「标准模式」预设的一份快照** + 最后一行 dsh-dev-workflow
-          #    (persona 段落是本预设自己的写法)。DSH 升级会改标准预设的行:曾因宿主升到
-          #    0.2.1-rc.2 而本文件仍停在旧快照,persona 后缀里的 `{{cwd}}` 在旧运行时有、
-          #    新运行时没有,于是进入工作流模式直接抛
-          #    `unknown prompt variable "{{cwd}}" in section "deployment:persona-suffix"`。
-          #    所以升级 DSH 后要重新对一遍 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`:
-          #    只允许 persona 段落与最后一行 dsh-dev-workflow 和标准预设不同。
-          #
-          # 本次同步基准: @deepseek-ai/dsh-web-app@0.2.2-rc.5（本机 DSH 桌面版内置的
-          #   presets/standard.patch.yml；行 id/disabled/config 已逐行核对，比较工具就是本仓库的
-          #   `node scripts/check-host-contract.mjs --app=<app.asar>`）。相对上一份 rc.3 快照，
-          #   rc.5 改了这些点(下面都已落地):
-          #   · `@deepseek-ai/dsh-tool-subagent-control/list-agents` 子路径被删除 ——
-          #     `list_agents` / `wait_agent` 并回主入口无条件注册。旧快照里那一行是本预设
-          #     **判 broken 的直接原因**:preset 只要一行 failed 就整条挂不上,UI 显示
-          #     「加载失败」(mountPreset 对 audit.failed 零容忍)，所以已删;
-          #   · `tool-subagent` 的 `modelSelectionSettings` 拆成 `modelSelection` +
-          #     `modelDiscovery`(旧键会被 schemastery 当未知键静默吞掉,能力静默消失);
-          #   · 新增 `tool-office` 行;
-          #   · `skill-filesystem` 新增 `customSkillDirs`(指向 dsh-agent-preset/skills 的
-          #     宿主随包技能目录);
-          #   · `tool-fs` 加 `applyPatch: false`(edit 是唯一写入口);
-          #   · `tool-subagent-control` 加 `interrupt: false`(不注册 interrupt_agent);
-          #   · `tool-plugin-manager` 的 disabled 由写死 true 改为
-          #     `!!js "!ctx.get('profileContext')"`(与标准模式同一个开关)。
-          #   · 运行时不再注册 `cwd` 提示词变量(当前目录由 `working-directory:current`
-          #     runtime context + 全局 `working_directory` 工具负责),本预设的后缀不许引用它。
-          #   更老的宿主(≤0.2.1)没有 tool-office 行、且仍带 list-agents 行;本预设现在按
-          #   0.2.2-rc.5 声明，在更老宿主上会因包解析不到而判 broken。
-          #   升级 DSH 的固定动作:重新对一遍 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`
-          #   (或直接跑 scripts/check-host-contract.mjs),只允许 persona 段落与最后一行
-          #   dsh-dev-workflow 和标准预设不同。
-
-          # ── identity ────────────────────────────────────────────────────────────────
-
-          # The preset's own persona, shadowing the deployment default for this agent.
-          # `{{model}}` resolves from the agent's own route. Do NOT add `{{cwd}}`: the
-          # current runtime does not register that variable, and assembly/render is strict.
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               suffix: >-
-                本会话运行在 dsh-dev-workflow 预设下：标准模式能力 + 本插件七个工具与随包技能；。
+                本会话运行在 dsh-dev-workflow 预设下：标准模式能力 + 本插件 4 个工具面（relay / relay_spawn / workflow_state / api_contract；旧名 workflow_state_* 为 deprecated 别名）与随包技能；。
 
-                开工的标准动作是 relay action=kickoff goal="<一句话需求>"（一次派齐当前档案的角色并投递开场指令）；只有要固定 stateName= / profile=、写 off 或 approval=skip 时才需要 docs/workflow/.active。
+                开工的标准动作是 relay action=kickoff goal="<一句话需求>"（默认只派协调者；要一次派齐传 roles=["all"]）。只有要固定 stateName= / profile=、写 off 或 approval=skip 时才需要 docs/workflow/.active。
 
                 通道由部署决定(subagent 同树直投,失败回落调度者代投),当前看 relay action=status 的 `通道:` 行;人格/只读/档位差异由回执如实回报。
 
@@ -104,19 +28,9 @@
             config:
               maxBytes: 65536
 
-          # Current time in the runtime context (standard-preset row).
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
 
-          # ── shell ───────────────────────────────────────────────────────────────────
-
-          # `shell-env` stays in the HOST composition: `apps/cli/src/web.ts` injects it to
-          # publish `DSH_WEB_URL`/`DSH_WEB_MODE`, and a host row that injects a service is
-          # the criterion for host-plane ownership — injection resolves before any session
-          # exists, so there is no agent to key by. Behind a preset realm those variables
-          # never reached the model's shell at all. Both shell tools consume the host
-          # registry from here; their executors (`bash-sandbox`/`pwsh-sandbox`) are
-          # host-plane too.
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
@@ -125,14 +39,9 @@
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
 
-          # ── filesystem ──────────────────────────────────────────────────────────────
-
-          # Both register into the host `tools` registry and provide nothing, so
-          # they need no realm. The `fs` service and its policy stay in the host.
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
-              # 与标准预设一致:本预设不挂 apply_patch,`edit` 是唯一的补丁式写入口。
               applyPatch: false
 
           - id: tool-fs-search
@@ -140,36 +49,14 @@
             config:
               sampleOverCapGlobResults: false
 
-          # ── background jobs ────────────────────────────────────────────────────────
-
-          # Only the model-facing controls. The task REGISTRY stays on the host plane:
-          # its producers sit outside any realm this file could put it in — `tool-bash`
-          # above resolves it with `ctx.get`, and an entry-local realm here is invisible
-          # to every sibling row, so `run_in_background` would answer "background jobs
-          # unavailable" while these controls sat in the catalog. The registry is keyed by
-          # owning agent anyway, so one host instance serves every session. What a preset
-          # chooses is whether its agent can collect and stop background work at all.
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
 
-          # Reminder tools owned by the preset layer (standard-preset row). The
-          # tool itself refuses delegated children, so role subagents cannot
-          # schedule work even though the row is mounted here.
           - id: tool-schedule
             name: '@deepseek-ai/dsh-tool-schedule'
 
-          # ── skills ──────────────────────────────────────────────────────────────────
-
-          # The skill REGISTRY lives in the host composition and is layered per scope:
-          # these rows register into THIS preset's layer of it, so they need no realm.
-          # `skill-filesystem` contributes local-root discovery for agents on this preset, and
-          # `tool-skill` gives them the catalog and loader; the merged catalog also
-          # carries whatever the deployment registered globally (repository plugins).
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
-            # 与标准预设一致:把宿主随包技能(`@deepseek-ai/dsh-agent-preset/skills`,
-            # 如 dsh-doc)所在目录也注册进来。表达式逐字节照抄宿主 standard.patch.yml,
-            # 其中 `baseUrl` 由 loader 注入,不要改写。
             config:
               customSkillDirs:
                 - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
@@ -177,21 +64,12 @@
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
 
-          # ── goals ───────────────────────────────────────────────────────────────────
-
-          # The goal service and session driver stay on the host plane, where the Gateway
-          # can resolve them. The human command and model-facing tool register into this
-          # preset's scoped layers.
           - id: command-goal
             name: '@deepseek-ai/dsh-command-goal'
 
           - id: tool-goal
             name: '@deepseek-ai/dsh-tool-goal'
 
-          # ── plan mode ───────────────────────────────────────────────────────────────
-
-          # Plan state is per-agent by nature, so an entry-local realm is not a
-          # workaround here — it is the correct lifetime.
           - id: planning
             name: cordis:group
             group: true
@@ -214,17 +92,6 @@
 
                         When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
 
-          # ── compaction ──────────────────────────────────────────────────────────────
-
-          # `compaction-basic` reads `toolResultPrune` through `ctx.get`, so the pruner must
-          # share this realm rather than sit outside it.
-          #
-          # `tokenMeter` is deliberately NOT in this realm: the meter stays on the HOST
-          # plane, and the rows here resolve that one instance. It takes no configuration,
-          # keys every fold by Session, and owns the context-meter projection units the
-          # browser reads for every session — behind a realm those units would come and go
-          # with whichever presets happen to be mounted. What a preset chooses is whether
-          # its agent compacts at all, which is `compaction-basic` below.
           - id: compaction
             name: cordis:group
             group: true
@@ -245,64 +112,31 @@
                   headChars: 4096
                   tailChars: 1024
 
-          # ── delegation and workflows ────────────────────────────────────────────────
-
-          # The `subagents` registry and its spawn/fork backends live in the HOST
-          # composition: the registry is a process singleton whose cross-session queries
-          # the api-proxy serves to the browser, and a provider name may only be
-          # registered once. This preset contributes the delegation TOOLS, which resolve
-          # that host registry.
-          #
-          # `workflows` is different — nothing outside an agent reads it — so every row
-          # that reaches it shares one entry-local realm here, and a consumer left
-          # outside would resolve a host registry this preset does not populate.
           - id: delegation
             name: cordis:group
             group: true
             isolate:
               workflowEngine: true
             config:
-              # 与标准预设一致:`interrupt: false` 不注册 interrupt_agent(中断仍走
-              # subagent 面板与服务 API)。
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
                 config:
                   interrupt: false
 
-              # `list_agents` / `wait_agent` 自 0.2.2-rc.5 起由上面这一行(主入口)无条件
-              # 注册,`@deepseek-ai/dsh-tool-subagent-control/list-agents` 子路径已被删除。
-              # 旧快照里的那一行会让本行 import 失败,而 preset 只要有一行 failed 就整条
-              # 判 broken(UI 显示「加载失败」)—— 所以这里只留主入口。
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  # 0.2.2 起 `modelSelectionSettings` 拆成 modelSelection + modelDiscovery;
-                  # 旧键会被 schemastery 当未知键静默吞掉,于是子 Agent 的
-                  # provider/model/reasoning_effort 参数与 list_subagent_models 一并消失。
                   modelSelection: true
                   modelDiscovery: true
 
-              # Fork omits model selection so provider/model stay equal to the parent and
-              # the inherited history remains eligible for KV Cache reuse; parent and child
-              # inherit the same messaging tool, while the parent id and return guidance
-              # follow the inherited history.
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
 
-              # ⚠️ 这一行的 **id 与包名都必须与宿主平面声明的那个一致**。
-              #
-              # 机制:`dsh-web-app` 的 patch 在宿主平面把 `workflow-ptc` 置 `disabled: true`
-              # (preset-plane 门只读**声明的 row id**,不看 disabled),预设平面再按**同名 id**
-              # 把它打开 —— 于是这个后端只对本预设的会话生效。id 写错的名字不在宿主声明里,
-              # 既不接管宿主那一行,也会因为包名解析不到而让**整条预设**被判 `broken`。
-              #
-              # 本行原为 `workflow-worker-thread` / `@deepseek-ai/dsh-workflow-worker-thread`,
-              # 那是**另一个 harness 版本**的命名;本部署对应的是 `workflow-ptc`。
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
                 config:
@@ -310,13 +144,6 @@
 
               - id: tool-workflow
                 name: '@deepseek-ai/dsh-tool-workflow'
-
-              # `ralph` is NOT a preset row anymore (0.2.1-rc.2 standard preset removed it):
-              # the host-plane `dsh-experimental-ralph-bundle` mounts it globally when the
-              # deployment enables that bundle. Keeping a second copy here would let one
-              # preset shadow the deployment's own ralph switch.
-
-          # ── remaining model-facing rows ─────────────────────────────────────────────
 
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
@@ -326,8 +153,6 @@
             config:
               allowParallelInProgress: true
 
-          # The `web` service and its search provider stay in the host composition; only
-          # the model-facing tool is per-session.
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
@@ -337,12 +162,9 @@
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
 
-          # 0.2.2-rc.5 标准预设新增:Office 工具(Univer 文档/表格/幻灯片)。
           - id: tool-office
             name: '@deepseek-ai/dsh-tool-office'
 
-          # 与标准预设一致:插件管理工具只在本部署带 `profileContext` 时开启(行本身保留,
-          # 保存过的预设编辑仍可按 id 覆盖)。旧快照写死 `disabled: true`,与标准模式有差。
           - id: tool-plugin-manager
             name: '@deepseek-ai/dsh-plugin-manager/tools'
             disabled: !!js "!ctx.get('profileContext')"
@@ -351,25 +173,5 @@
             name: '@deepseek-ai/dsh-plugin-market/tools'
             disabled: true
 
-          # ── dsh-dev-workflow (this plugin's ONLY composition row) ───────────────────────
-
-          # The seven `relay` / `workflow_state_*` / `api_contract` tools and the 25
-          # bundled skills enter the process through THIS row and no other. It sits in the
-          # preset rather than the host composition on purpose: the standing mount this
-          # file composes is the registration scope, so `ctx.tools.register()` and the
-          # bundled `ctx.skills` provider land in THIS preset's layer. A session on any
-          # other preset never sees those schemas, and a host that never opens a
-          # dsh-dev-workflow session never imports the module at all — there is no settings
-          # switch and no resident host row left to mount it globally.
-          #
-          # The row publishes no service (feature.js calls no `provide()`), so it needs no
-          # `isolate` realm; it only CONSUMES host-plane services (`tools`, `skills`,
-          # `agents`, `subagents`), which a realm would wall off.
-          #
-          # The package itself must be resolvable from the profile: either installed as a
-          # bundle (`plugin_manager install_bundle` / `dsh plugin add`), or copied into
-          # `<profile>/node_modules/dsh-dev-workflow/` by `install.mjs` on the fallback
-          # route. That is what keeps "the preset exists only where the plugin is
-          # installed" true: no package, no row, no module.
           - id: dsh-dev-workflow
             name: dsh-dev-workflow

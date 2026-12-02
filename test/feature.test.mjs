@@ -290,13 +290,20 @@ function fakeApplyCtx() {
   return { ctx, registered, listeners, effects, logs }
 }
 
-test('apply: rc.3 冒烟 —— 注册 7 个工具、5 个事件监听、ready 日志带版本/通道', () => {
+test('apply: rc.3 冒烟 —— 注册合并后的工具面(workflow_state + 旧名别名)、5 个事件监听、ready 日志带版本/通道', () => {
   const { ctx, registered, listeners, logs } = fakeApplyCtx()
   apply(ctx, { stateStore: 'memory' })
   assert.deepEqual(registered.map((t) => t.name).sort(), [
-    'api_contract', 'relay', 'relay_spawn', 'workflow_state_approve', 'workflow_state_load',
+    'api_contract', 'relay', 'relay_spawn', 'workflow_state', 'workflow_state_approve', 'workflow_state_load',
     'workflow_state_save', 'workflow_state_status', 'workflow_state_use',
   ].sort())
+  // WP-16:旧工具名保留 thin wrapper,描述首句必须标 deprecated;统一入口必须存在。
+  const byName = new Map(registered.map((t) => [t.name, t]))
+  assert.ok(byName.get('workflow_state'))
+  assert.match(String(byName.get('workflow_state').description), /relay action=kickoff/)
+  for (const n of ['workflow_state_status', 'workflow_state_load', 'workflow_state_save', 'workflow_state_use', 'workflow_state_approve']) {
+    assert.match(String(byName.get(n).description), /^\[deprecated\] 用 workflow_state\(action=/, `${n} 必须是 deprecated thin wrapper`)
+  }
   const names = listeners.map((l) => l.name)
   for (const ev of ['agent/created', 'session/event', 'agent-preset/selected', 'tools/execute', 'tools/post-execute']) {
     assert.ok(names.includes(ev), `缺少监听 ${ev}`)

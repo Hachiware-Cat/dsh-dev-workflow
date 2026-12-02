@@ -783,6 +783,163 @@ test('WP-09: use 的 a..b 与 a.b 落在两个不同文件(不撞)', async () =>
   assert.equal(s.stateNameApplied, 'a..b')
 })
 
+// ── WP-16 工具面合并(D-5) ──────────────────────────────────────────────────
+
+test('WP-16: workflow_state 统一入口按 action 转发;旧名 thin wrapper 仍可用', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  const tools = createStateTools({ rt })
+  const viaUnified = await tools.workflowStateTool.execute({ action: 'load', root: '/proj' }, {})
+  const viaAlias = await tools.loadTool.execute({ root: '/proj' }, {})
+  assert.equal(viaUnified.status, 'loaded')
+  assert.equal(viaUnified.progress, viaAlias.progress)
+  assert.ok(Array.isArray(tools.tools) && tools.tools.length === 6, '注册面 = 统一入口 + 5 个旧名别名')
+  assert.equal(tools.tools[0].name, 'workflow_state')
+  assert.deepEqual(tools.tools.slice(1).map((t) => t.name).sort(), [
+    'workflow_state_approve', 'workflow_state_load', 'workflow_state_save', 'workflow_state_status', 'workflow_state_use',
+  ])
+  // 旧名别名必须真的把参数转发到统一入口(不是只给个空壳)
+  const aliased = await tools.loadAlias.execute({ root: '/proj', stateName: 'A' }, {})
+  assert.equal(aliased.status, 'absent')
+  assert.equal(aliased.targetPath, 'docs/workflow/流程状态-A.md')
+  const bad = await tools.workflowStateTool.execute({ action: 'nope', root: '/proj' }, {})
+  assert.equal(bad.status, 'invalid_action')
+  assert.deepEqual(bad.available, ['status', 'load', 'save', 'use', 'approve'])
+})
+
+test('WP-16: 只读角色可以走统一入口读状态,但 save/use/approve 在执行期被拒', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  rt.roles.callerReadonly = () => ({ readonly: true, role: 'qa' })
+  const tools = createStateTools({ rt })
+  const st = await tools.workflowStateTool.execute({ action: 'status', root: '/proj' }, {})
+  assert.equal(st.status, 'active')
+  for (const action of ['save', 'use', 'approve']) {
+    const denied = await tools.workflowStateTool.execute({ action, root: '/proj', stateName: 'A' }, {})
+    assert.equal(denied.status, 'readonly_denied', `${action} 必须只读拒绝`)
+  }
+
+  // WP-03 fail-closed:只读判定本身抛错时,合并入口的写类 action 不能 fail-open。
+  const broken = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  broken.rt.roles.callerReadonly = () => { throw new Error('roles service boom') }
+  const deniedByError = await createStateTools({ rt: broken.rt }).workflowStateTool
+    .execute({ action: 'save', root: '/proj' }, {})
+  assert.equal(deniedByError.status, 'readonly_denied', '判定失败按只读处理(WP-03 fail-closed)')
+})
+
+// ── WP-17 token 预算(load/save) ───────────────────────────────────────────
+
+test('WP-17: load 默认只回小节,不再计算/返回 summary;full=true 才回全文摘要', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  const tools = createStateTools({ rt })
+  const brief = await tools.loadTool.execute({ root: '/proj' }, {})
+  assert.equal(brief.status, 'loaded')
+  assert.equal(brief.summary, undefined, '默认不返回 summary')
+  assert.equal(brief.summaryElided, undefined)
+  assert.match(String(brief.note), /full=true/)
+  assert.doesNotMatch(tools.renderState(brief)[0].text, /状态文档.*全文摘要已包含/)
+  const full = await tools.loadTool.execute({ root: '/proj', full: true }, {})
+  assert.ok(typeof full.summary === 'string' && full.summary.length > 0)
+  assert.equal(full.summaryTotal, [...baseStateDoc].length)
+})
+
+test('WP-17: save 直写失败且正文超阈值 → 默认只回摘要+写盘指令;full=true 才回全文', async () => {
+  const longText = 'A'.repeat(9000)
+  const longDoc = `# 流程状态\n\n## 当前进度\n长文\n\n## 待办\n- [ ] x\n`
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: longDoc } })
+  const tools = createStateTools({ rt })
+  // 用 outputs 把渲染后的正文推到阈值以上(role/nextStep 会覆盖磁盘里的长进度,不能用它造长文)
+  const args = { root: '/proj', role: 'pm', outputs: [longText] }
+  const res = await tools.saveTool.execute(args, {})
+  assert.equal(res.written, false)
+  assert.equal(res.ok, false)
+  assert.equal(res.renderOnly, true)
+  assert.equal(res.documentText, undefined, '超阈值默认不贴全文')
+  assert.equal(res.documentTextOmitted, true)
+  assert.ok(res.documentChars > 8000)
+  assert.match(String(res.note), /full=true/)
+  assert.doesNotMatch(tools.renderState(res)[0].text, /A{1000}/)
+  const full = await tools.saveTool.execute(Object.assign({}, args, { full: true }), {})
+  assert.equal(full.documentTextOmitted, undefined)
+  assert.ok(String(full.documentText).includes(longText))
+})
+
+test('WP-17: save 成功直写 → ok=true;小正文回落仍回全文(兼容旧回执字段)', async () => {
+  const { rt } = makeRt({})
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const ok = await tools.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  assert.equal(ok.ok, true)
+  assert.equal(ok.renderOnly, undefined)
+  assert.match(tools.renderState(ok)[0].text, /save written \| ok=true/)
+
+  const { rt: rt2 } = makeRt({})
+  const tools2 = createStateTools({ rt: rt2 })
+  const rendered = await tools2.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  assert.equal(rendered.ok, false)
+  assert.ok(String(rendered.documentText).length > 0, '小正文回落仍回 documentText')
+})
+
+// ── WP-18/WP-19 技能提示 + health 段 ───────────────────────────────────────
+
+test('WP-18: 技能可见时 roleSkills 行后给"栈专属技能无法按项目过滤"提示;隐藏时不给', async () => {
+  const visible = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  visible.rt.skills = {
+    roleSkillsView: () => ({ text: '角色技能:23/23 个已注册(本 root 已激活)', count: 23 }),
+    apiSkillView: () => ({ text: 'skill api-architect=已注册' }),
+  }
+  const tools = createStateTools({ rt: visible.rt })
+  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  assert.match(String(res.roleSkillsHint), /11 份栈专属技能/)
+  assert.match(String(res.roleSkillsHint), /cwd/)
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /角色技能:23\/23/)
+  const posRole = text.indexOf('角色技能:')
+  const posHint = text.indexOf('11 份栈专属技能')
+  assert.ok(posHint > posRole, '提示必须在 roleSkills 行之后')
+
+  const hidden = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  hidden.rt.skills = {
+    roleSkillsView: () => ({ text: '角色技能:隐藏(本 cwd 未激活)', count: 0 }),
+    apiSkillView: () => ({ text: 'skill api-architect=已注册但隐藏' }),
+  }
+  const hiddenRes = await createStateTools({ rt: hidden.rt }).statusTool.execute({ root: '/proj' }, {})
+  assert.equal(hiddenRes.roleSkillsHint, undefined)
+})
+
+test('WP-19: workflow_state_status 带 health(store/profiles/team/skills),失败可渲染', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  rt.store.health = { ok: false, blocked: true, error: 'ELOCK: 锁存', lastWriteBytes: 0 }
+  rt.store.warnBytes = 1024
+  rt.profileDiagnostics = () => ({ ok: false, error: 'profiles.json:bad json', invalid: [{ id: 'bad', field: 'x', value: 'y', reason: 'z' }] })
+  rt.teamBoard = { health: () => ({ enabled: true, lastError: 'TEAM_TASKS_UNAVAILABLE', listFailures: 2 }) }
+  rt.skillsRegistered = () => false
+  const tools = createStateTools({ rt })
+  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  assert.equal(res.health.store.ok, false)
+  assert.equal(res.health.profiles.ok, false)
+  assert.equal(res.health.team.error, 'TEAM_TASKS_UNAVAILABLE')
+  assert.equal(res.health.skills.ok, false)
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /⚠️ 健康检查:/)
+  assert.match(text, /store:/)
+  assert.match(text, /profiles:/)
+  assert.match(text, /team:/)
+  assert.match(text, /skills:/)
+})
+
+test('WP-19: 健康时渲染"健康检查:✓";status 描述不再自称"开工第一步"', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  rt.store.health = { ok: true, blocked: false, error: '', lastWriteBytes: 128 }
+  rt.store.warnBytes = 1024 * 1024
+  rt.skillsRegistered = () => true
+  rt.teamBoard = { health: () => ({ enabled: false, lastError: '' }) }
+  const tools = createStateTools({ rt })
+  assert.doesNotMatch(String(tools.statusTool.description), /开工第一步/)
+  assert.match(String(tools.statusTool.description), /relay action=kickoff/)
+  assert.match(String(tools.statusTool.description), /\[deprecated\]/)
+  const text = tools.renderState(await tools.statusTool.execute({ root: '/proj' }, {}))[0].text
+  assert.match(text, /健康检查:✓/)
+})
+
 test('WP-09: 旧 key 迁移后 status/load/save 落在同一份 canonical 文档', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-wp09-tools-'))
   try {
