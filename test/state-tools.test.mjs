@@ -1040,3 +1040,111 @@ test('WP-09: 旧 key 迁移后 status/load/save 落在同一份 canonical 文档
     try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 })
+
+// ── M-06 / D-14:save 成功后按角色回写任务板(completeRoleTask) ────────────────
+
+/** 任务板桩:记录 completeRoleTask 调用;可注入失败/抛错。 */
+function makeBoardStub(opts = {}) {
+  const calls = { completeRoleTask: [], health: 0 }
+  const board = {
+    enabled: () => opts.enabled !== false,
+    health: () => { calls.health += 1; return { enabled: opts.enabled !== false, lastError: '', listFailures: 0 } },
+    async completeRoleTask(rootAgent, spec) {
+      calls.completeRoleTask.push({ rootAgent, spec })
+      if (opts.throws) throw new Error(opts.throws)
+      return opts.result || { ok: true, taskId: 'task-1' }
+    },
+  }
+  return { board, calls }
+}
+
+/** save 真的写盘的 rt:注入 writeWorkspace + 任务板桩。 */
+function makeWrittenRt(opts = {}) {
+  const h = makeRt(opts.rtOpts || {})
+  const { board, calls } = makeBoardStub(opts.board || {})
+  h.rt.writeWorkspace = async (root, rel, text) => {
+    h.rt.filesWritten = h.rt.filesWritten || []
+    h.rt.filesWritten.push(rel)
+    return { ok: true }
+  }
+  h.rt.teamBoard = board
+  h.rt.rootAgentOf = (ag) => ({ id: `root:${ag && ag.id}` })
+  return { ...h, board, boardCalls: calls }
+}
+
+test('M-06:save 写盘成功 + role → completeRoleTask(根 Agent, {root, role}),回执带 taskSync', async () => {
+  const h = makeWrittenRt({ board: { result: { ok: true, taskId: 'task-9' } } })
+  const tools = createStateTools({ rt: h.rt })
+  const res = await call(tools, 'save', { root: '/proj', role: 'be', nextStep: '下一步' }, { agent: { id: 'child-1' } })
+  assert.equal(res.written, true)
+  assert.equal(res.taskSync.ok, true)
+  assert.equal(res.taskSync.taskId, 'task-9')
+  assert.equal(h.boardCalls.completeRoleTask.length, 1)
+  assert.deepEqual(h.boardCalls.completeRoleTask[0].spec, { root: ROOT, role: 'be' })
+  assert.deepEqual(h.boardCalls.completeRoleTask[0].rootAgent, { id: 'root:child-1' })
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /任务回写/)
+  assert.match(text, /task-9/)
+})
+
+test('M-06:回写失败只警告,不改变 save 结果(pending → not_in_progress)', async () => {
+  const h = makeWrittenRt({ board: { result: { ok: false, reason: 'not_in_progress', taskId: 'task-2' } } })
+  const tools = createStateTools({ rt: h.rt })
+  const res = await call(tools, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(res.status, 'written')
+  assert.equal(res.written, true, '任务回写失败不得改变 save 结果')
+  assert.equal(res.ok, true)
+  assert.equal(res.taskSync.ok, false)
+  assert.equal(res.taskSync.reason, 'not_in_progress')
+  assert.equal(res.taskSync.taskId, 'task-2')
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /⚠️ 任务回写/)
+  assert.match(text, /not_in_progress/)
+})
+
+test('M-06:回写抛错也只警告;任务板缺失 → taskSync.reason=unavailable', async () => {
+  const h = makeWrittenRt({ board: { throws: 'TEAM_TASK_UNAUTHORIZED' } })
+  const tools = createStateTools({ rt: h.rt })
+  const res = await call(tools, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(res.written, true)
+  assert.equal(res.taskSync.ok, false)
+  assert.equal(res.taskSync.reason, 'error')
+  assert.match(String(res.taskSync.error), /TEAM_TASK_UNAUTHORIZED/)
+
+  const noBoard = makeRt({})
+  noBoard.rt.writeWorkspace = async () => ({ ok: true })
+  const tools2 = createStateTools({ rt: noBoard.rt })
+  const res2 = await call(tools2, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(res2.written, true)
+  assert.equal(res2.taskSync.ok, false)
+  assert.equal(res2.taskSync.reason, 'unavailable')
+})
+
+test('M-06:renderOnly / dryRun / 无 role 都不回写;dryRun 只影响回写不影响写盘判定', async () => {
+  // ① 写盘失败(回落渲染)→ 不调用
+  const renderOnly = makeRt({})
+  const roBoard = makeBoardStub({})
+  renderOnly.rt.teamBoard = roBoard.board
+  renderOnly.rt.rootAgentOf = () => ({ id: 'root:x' })
+  const tools1 = createStateTools({ rt: renderOnly.rt })
+  const res1 = await call(tools1, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(res1.written, false)
+  assert.equal(res1.taskSync, undefined, 'renderOnly 不得回写任务')
+  assert.equal(roBoard.calls.completeRoleTask.length, 0)
+
+  // ② 写盘成功但 dryRun=true → 不调用
+  const dry = makeWrittenRt({})
+  const tools2 = createStateTools({ rt: dry.rt })
+  const res2 = await call(tools2, 'save', { root: '/proj', role: 'be', dryRun: true }, { agent: { id: 'child-1' } })
+  assert.equal(res2.written, true)
+  assert.equal(res2.taskSync, undefined, 'dryRun 不得回写任务')
+  assert.equal(dry.boardCalls.completeRoleTask.length, 0)
+
+  // ③ 没有 role → 不调用、也没有 taskSync 字段
+  const noRole = makeWrittenRt({})
+  const tools3 = createStateTools({ rt: noRole.rt })
+  const res3 = await call(tools3, 'save', { root: '/proj', nextStep: 'x' }, { agent: { id: 'child-1' } })
+  assert.equal(res3.written, true)
+  assert.equal(res3.taskSync, undefined)
+  assert.equal(noRole.boardCalls.completeRoleTask.length, 0)
+})

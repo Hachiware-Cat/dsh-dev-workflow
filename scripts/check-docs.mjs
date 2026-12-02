@@ -49,12 +49,16 @@ const constants = read('lib/constants.js')
 const relaySrc = read('lib/relay-tool.js')
 const readme = read('README.md')
 const guide = read('使用说明.md')
-const docs = `${readme}\n${guide}`
+const DOC_FILES = [
+  'README.md', '使用说明.md',
+  'docs/guide/getting-started.md', 'docs/guide/reference.md', 'docs/guide/troubleshooting.md',
+]
+const docs = DOC_FILES.map((f) => read(f)).join('\n')
 
 // 1) 技能份数
 const skillCount = (Array.isArray(ROLE_SKILLS) ? ROLE_SKILLS.length : 0)
   + (Array.isArray(BOOTSTRAP_SKILLS) ? BOOTSTRAP_SKILLS.length : 0) + 1
-for (const file of ['README.md', '使用说明.md']) {
+for (const file of DOC_FILES) {
   const text = read(file)
   check(text.includes(`${skillCount} 份`), `${file} 技能份数`, `应出现「${skillCount} 份」`)
   check(!/25\s*(份|bundled)/.test(text), `${file} 旧的 25 份技能说法`, '已删除,请改 24')
@@ -63,16 +67,16 @@ for (const file of ['README.md', '使用说明.md']) {
 // 2) relay action 数
 const actionsMatch = /const ACTIONS = \[([\s\S]*?)\]/.exec(relaySrc)
 const actionCount = actionsMatch ? (actionsMatch[1].match(/'[^']+'/g) || []).length : 0
-for (const file of ['README.md', '使用说明.md']) {
+for (const file of DOC_FILES) {
   const text = read(file)
   check(text.includes(`${actionCount} 个 action`), `${file} relay action 数`, `应出现「${actionCount} 个 action」`)
 }
 
 // 3) 工具面叙事
-for (const file of ['README.md', '使用说明.md']) {
+for (const file of DOC_FILES) {
   const text = read(file)
   check(text.includes('workflow_state(action='), `${file} 统一入口`, '应出现 workflow_state(action=…)')
-  check(!/七工具|七个工具|7 个工具/.test(text), `${file} 旧工具数说法`, '已合并为 4 工具面 + 5 旧名别名,请删旧说法')
+  check(!/七工具|七个工具|7 个工具/.test(text), `${file} 旧工具数说法`, '已合并为 4 工具面,旧名已删')
 }
 
 // 4) 检查器写法
@@ -102,7 +106,23 @@ if (fs.existsSync(skillsDir)) {
     const file = path.join(skillsDir, entry.name, 'SKILL.md')
     if (!fs.existsSync(file)) continue
     const text = fs.readFileSync(file, 'utf8')
-    check(!/七工具|七个工具|7 个工具|25 份/.test(text), `skills/${entry.name}/SKILL.md 旧工具数说法`, '已合并为 4 工具面 + 5 deprecated 旧名')
+    check(!/七工具|七个工具|7 个工具|25 份/.test(text), `skills/${entry.name}/SKILL.md 旧工具数说法`, '已合并为 4 工具面 + 5 旧名别名')
+  }
+}
+
+// 9) 相对链接存在性(只查仓库内 .md;外部 URL/锚点跳过)
+for (const file of DOC_FILES.concat(['docs/preset-notes.md', 'docs/worktree-spike.md'])) {
+  const text = read(file)
+  if (text === '') continue
+  const dir = path.dirname(path.join(ROOT, file))
+  const links = text.match(/\]\(([^)\s]+)\)/g) || []
+  for (const raw of links) {
+    const target = raw.slice(2, -1)
+    if (/^(?:https?:|mailto:|#)/i.test(target)) continue
+    const rel = target.split('#')[0]
+    if (rel === '') continue
+    const full = path.resolve(dir, rel)
+    check(fs.existsSync(full), `${file} 链接`, `目标不存在:${target}`)
   }
 }
 

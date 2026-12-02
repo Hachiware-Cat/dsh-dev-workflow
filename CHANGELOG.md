@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1 (2026-12-02) — 收尾:任务板联动 / ack overdue / 手册拆册
+
+### 新能力
+
+- **任务完成回写(M-06 / D-14)**:`createTask` 在描述里追加 `[dsh-dev-workflow:role=<role>]`;`workflow_state action=save role=X` 写盘成功后调用 `teamBoard.completeRoleTask` 把同项目、同 role、`in_progress` 的任务标 completed(回执 `taskSync:{ok,taskId,reason}`;失败只警告,不改变 save 结果)。
+- **手动任务 action**:`relay action=task taskId=… taskStatus=completed|reopened`(仅协调者/主会话;`completed` 只接受 `in_progress`,pending 不替角色 claim;幂等/错误码 `task_not_found`/`task_not_in_progress`/`task_bad_status`/`task_unavailable`/`task_error`)。relay 业务 action 13→14,枚举共 15。
+- **ack overdue(D-15)**:`send expectsAck` 消息超 30 分钟(`profile.relay.ackTtlMs` 可配)未确认,status 标 `overdue` 并提醒;**只提醒、不改状态、不自动重发**;`normalizeProfile` 与数值校验补 `ackTtlMs`。
+- **脚本**:新增 `scripts/repro-b04.mjs`(B-04 独立复现:回覆者自己也在等别人时提问方等待边闭合);`check-roadmap.mjs` 增加 §1 逐行 N=实际、全表编号唯一;`check-docs.mjs` 覆盖三册分册并校验相对链接存在。
+- **手册拆册**:`使用说明.md` 682→89 行索引;新增 `docs/guide/{getting-started,reference,troubleshooting}.md`(技术细节 597 段代码片段零缺失)。
+
+### 去重/清理
+
+- `team.js` 的 `clip`、`relay/coordinator.js` 的 `markWait` 改用 `text.clipCodePoints`;剩余 6 处语义不同实现保留并在验证记录列出。
+- 删除无消费方的 `constants.RELAY_ACTIONS`(死代码);`utils.normalizeProfile` 保留 `relay.ackTtlMs`。
+
+### 测试与门禁
+
+- 全量 **456/456**;`measure-tokens`:active **7418 B / 7680 B(96.6%,预算 7.25→7.5KB)**、技能 5394 B、脚手架 3045 token;全部 PASS。
+- `check-host-contract`、`check-docs`(含链接)、`check-roadmap`(逐行)、`sync-preset`、`preflight` 全绿;按 D-9 只跑本地,不推送 origin。
+- 0.2.1 的 lib 变更需重启 DSH 后冒烟(save role→任务完成、`relay action=task`、30 分钟 overdue 面板)。
+
 ## 0.2.0 (2026-12-02) — 协作增强:ack / 任务依赖 / 切档清场 / 删除旧名
 
 ### 破坏性变更

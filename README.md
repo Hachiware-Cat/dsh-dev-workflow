@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.2.0**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.2.1**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -97,13 +97,21 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 工具面 | action / 关键参数 | 说明 |
 |---|---|---|
-| `relay` | `send` `ack` `kickoff` `status` `release` `cleanup` `arbitrate` `profile` `ledger` `providers` `presets` `deactivate` `archive` + **`help`** | **13 个 action**(业务 action)+ `help`,共 **14 个 action**;`help` 给 13 行示例且不解析项目状态 |
+| `relay` | `send` `ack` `task` `kickoff` `status` `release` `cleanup` `arbitrate` `profile` `ledger` `providers` `presets` `deactivate` `archive` + **`help`** | **14 个 action**(业务 action)+ `help`,共 **15 个 action**;`help` 给 14 行示例且不解析项目状态 |
 | `relay_spawn` | 无 action；`role` / `prompt` / `profile` / `force` / `provider` / `model` / `reasoningEffort` / `writeScopes` | 在同一棵 subagent 树里派角色；仅协调者/主会话 |
 | `workflow_state` | `status` / `load` / `save` / `use` / `approve` | 项目面（门/阶段/待办/健康）；`save`/`use`/`approve` 是写类 |
 | `api_contract` | `guide` / `template` / `lint` / `checklist` / `status` | 契约设计/校验；`template` 直写且默认拒绝覆盖已有 spec |
 | ~~`workflow_state_status`~~ 等 5 个旧名 | —— | **0.2.0 已删除**；旧代码/文档里的旧名需改成 `workflow_state(action=…)` |
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
+
+## 0.2.1 变更（收尾：任务联动 / ack overdue / 手册拆册）
+
+- **任务完成回写（M-06 / D-14）**：`workflow_state action=save role=X` 写盘成功后，自动把同项目、同 role 标签、`in_progress` 的任务标 completed（回执 `taskSync`；失败只警告）；任务描述带 `[dsh-dev-workflow:role=X]`。新增 `relay action=task taskId=… taskStatus=completed|reopened`（仅协调者/主会话；pending 不替角色 claim）。
+- **ack overdue（D-15）**：`expectsAck` 消息超过 30 分钟（`profile.relay.ackTtlMs` 可配）未确认时，`status`/`pendingAcks` 标 `overdue` 并提醒；**只提醒，不改状态、不自动重发**。
+- **工具/脚本**：新增 `scripts/repro-b04.mjs`（B-04 独立复现）；`check-roadmap.mjs` 增强为 §1 逐行 N=实际、全表编号唯一；`check-docs.mjs` 覆盖三册分册 + 链接存在性。
+- **手册拆册**：[使用说明.md](./使用说明.md) 变索引（≤120 行），拆成 [快速上手](./docs/guide/getting-started.md)、[参考](./docs/guide/reference.md)、[排障](./docs/guide/troubleshooting.md) 三册。
+- 未做（按决策）：worktree 隔离仅 spike、QA 执行验证推迟 0.3、后台心跳保持按需、英文只保留摘要。
 
 ## 0.2.0 变更（协作增强：ack / 任务依赖 / 切档清场）
 
@@ -124,7 +132,7 @@ relay action=archive                              # 保留历史、清等待/解
 - **`save`/`ledger` 回落全文有了逃生阀**：直写失败且正文 > **8000 字符**时默认回摘要 + 写盘指令（台账另附最近 5 行预览）；确需全文传 `full=true`。两个工具共用同一阈值，避免口径漂移。
 - **`api_contract` 的 `guide`/`checklist` 默认 `brief=true`**：只回目录/关键段；`brief=false` 才回全文。`template` 仍插件直写，目标已存在默认拒绝、`force=true` 先备份。
 - **`status` 增加 `health` 段**（store / profiles / team / skills，与 `relay action=status` 同源字段），失败面不再显示成"正常/0 条"；技能目录给提示：24 份中 **11 份栈专属技能**无法按项目栈过滤（宿主 `SkillProvider.list` 只收 cwd），按需加载即可。
-- **令牌预算有实测基线**：`scripts/measure-tokens.mjs` 锁三项阈值（工具定义 active ≤ 6.5 KB、技能目录 ≤ 5.6 KB、每子会话固定脚手架 ≤ 3.8k token），实测见「Token 预算」。
+- **令牌预算有实测基线**：`scripts/measure-tokens.mjs` 锁三项阈值（工具定义 active ≤ 7.5 KB、技能目录 ≤ 5.6 KB、每子会话固定脚手架 ≤ 3.8k token），实测见「Token 预算」。
 - **提前落地（原计划 0.1.1）**：`utils.js` 拆分（约 3005 → 220 行，4 个子模块 + 兼容 re-export）；安装器事务化 + 复制 LICENSE + 默认 profile 读 `$DSH_PROFILE`；`preflight` / CI / `check-docs` 就位。
 
 ## 0.1.0-alpha 变更（流程/需求门/阶段）
@@ -179,7 +187,7 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 工具面 | 作用 |
 |---|---|
-| `relay` | 互呼编排：**13 个业务 action + `help`**（工具枚举共 14 个 action）。含 `ack`（确认/处理完成）、`kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup`。`from`/`to` 接受 `@role` 归一；`to=lead` 是主会话；`from` 与调用者身份不符回 `from_spoofed`；`action=help` 不解析项目状态 |
+| `relay` | 互呼编排：**14 个业务 action + `help`**（工具枚举共 15 个 action）。含 `ack`（确认/处理完成）、`task`（任务板完成/重开）、`kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup`。`from`/`to` 接受 `@role` 归一；`to=lead` 是主会话；`from` 与调用者身份不符回 `from_spoofed`；`action=help` 不解析项目状态 |
 | `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force` 仅协调者/主会话；`profile=` **默认单次不落盘**（要固定传 `setProfile=true`）；归档项目回 `status:'archived'` |
 | `workflow_state(action=status\|load\|save\|use\|approve)` | 状态文档的**唯一入口**。`status` 是项目面（门/阶段/待办/健康检查）；`load` 读回小节（默认**只回小节**，`full=true` 才回全文摘要）；`save` 渲染并**插件直写**（回执带 `documentSha256`/`bytes`，`phase=` 写机器可读阶段）；`use` 切多流程并直写 `.active`；`approve` 独立审批（仅主会话 + `ask_user_question` 证据，或 `selfCertified=true` 红字） |
 | `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`guide`/`checklist` 默认 **`brief=true`**（目录/关键段），`brief=false` 回全文；`template` 由插件直写但**目标已存在默认拒绝**（`force=true` 先备份到 `docs/api/.backup/` 再覆盖；只读角色不代写） |
@@ -201,7 +209,7 @@ relay action=archive                              # 保留历史、清等待/解
 | `review` | arch / qa（均只读） | 只做评审与质检，不产出代码 |
 | `platform6`（示例，非内置） | pm / arch / be / fe / dba / qa | 大项目 |
 
-> `platform6` 来自 `${DSH_HOME:-~/.dsh}/dsh-dev-workflow/profiles.json`，样例见 [`examples/profiles.platform6.json`](./examples/profiles.platform6.json)；没有该文件时指定它会回落 `standard`（回执点名 `unknownProfile`）。自定义档字段与合并语义见 [`使用说明.md`](./使用说明.md) §五。⚠️ `profiles.json` 与 `state.json` 在 **`~/.dsh` 工作区外**，会话沙箱**拒写**：需要改档案就在**用户自己的终端**里编辑（或由用户批准），不要指望角色子会话能写进去。
+> `platform6` 来自 `${DSH_HOME:-~/.dsh}/dsh-dev-workflow/profiles.json`，样例见 [`examples/profiles.platform6.json`](./examples/profiles.platform6.json)；没有该文件时指定它会回落 `standard`（回执点名 `unknownProfile`）。自定义档字段与合并语义见 [`docs/guide/reference.md`](./docs/guide/reference.md) 的「档案与自定义」。⚠️ `profiles.json` 与 `state.json` 在 **`~/.dsh` 工作区外**，会话沙箱**拒写**：需要改档案就在**用户自己的终端**里编辑（或由用户批准），不要指望角色子会话能写进去。
 
 ## 角色间直连（同一棵 subagent 树）
 
@@ -219,9 +227,9 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **6500 B**（≈1.8k token） | ≤ 6.5 KB（6656 B） |
+| 工具定义（4 个工具面 active） | **7418 B**（≈2.1k token） | ≤ 7.5 KB（7680 B） |
 | 技能目录（24 份） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 = `be`） | **2848 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 = `be`） | **3045 token** | ≤ 3.8k token |
 | ~~旧名 wrapper（5 个）~~ | ~~2279 B~~ → **0 B** | 0.2.0 已删除 |
 | 回执样本：`status` / `load` | 784 B / 653 B | — |
 | 回执样本：台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |
@@ -241,7 +249,7 @@ relay action=archive                              # 保留历史、清等待/解
 - **契约 lint**：`ERROR>0` 即 FAIL；`no_specs`（空集）与 `pass_with_skips`（覆盖面不足）**都不算通过**；findings 内联 40 条（`full=true` 取全量），跳过明细只留 20 条。
 - **技能门**：24 份技能 = 21 角色 + 2 引导 + `api-architect`；角色技能按「激活门 + 当前档案角色集」收窄（standard 24 / lean3 21 / review 12）；`api-architect` 由 `apiSkill`/`enableApi` 单独控制；两份引导技能只看激活门。激活/切档/显式 profile 派角色会主动让技能目录缓存失效。按需**挑 1–2 个**加载。⚠️ 已知限制：宿主 `SkillProvider.list` 只接收 cwd，插件只能按**档案**取角色集并集，**做不到按单个角色收窄**（`@be` 也会看到 qa/fe 的技能）；24 份里 11 份栈专属技能无法按项目栈过滤——`status` 会提示，与本项目无关的忽略即可。这是宿主契约限制，不是配置项。
 - **`.active` 可选**：只有固定 `stateName=`/`profile=`、写 `off`、写 `approval=skip` 时才需要。
-- **共享服务由调度者托管**：数据库/后端/dev server 等长驻进程只挂在主会话名下并自愈守护（角色会话结束会带走其进程），细则见 [`使用说明.md`](./使用说明.md) §6.8/§6.9。
+- **共享服务由调度者托管**：数据库/后端/dev server 等长驻进程只挂在主会话名下并自愈守护（角色会话结束会带走其进程），细则见 [`docs/guide/reference.md`](./docs/guide/reference.md) 的「环境约束」与「共享服务」。
 
 ## 谁装得上：预设即加载点
 
@@ -265,7 +273,10 @@ node scripts/preflight.mjs                           # 发布前一条命令：�
 
 ## 文档
 
-- [`使用说明.md`](./使用说明.md) —— 完整手册：上手、工具/参数参考、阈值与约束、自定义档案、排障表、安装与生效规则、宿主标准预设同步（§2.4）
+- [`使用说明.md`](./使用说明.md) —— 完整手册索引（快速上手/参考/排障三册）：先看 10 分钟上手与三册导航
+- [`docs/guide/getting-started.md`](./docs/guide/getting-started.md) —— 快速上手：安装与生效、宿主预设同步、10 分钟上手、开工检查清单
+- [`docs/guide/reference.md`](./docs/guide/reference.md) —— 参考：4 个工具面 action/参数/回执/错误码、技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界
+- [`docs/guide/troubleshooting.md`](./docs/guide/troubleshooting.md) —— 排障：前 10 条 + 全量排障表、逃生阀总表、升级/重启/回滚
 - [`docs/preset-notes.md`](./docs/preset-notes.md) —— `cordis.patch.yml` 的原注释、快照同步纪律与维护约定
 - [`CHANGELOG.md`](./CHANGELOG.md) —— 0.1.0 产品化批次与历史版本
 

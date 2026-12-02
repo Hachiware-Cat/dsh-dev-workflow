@@ -1692,16 +1692,16 @@ test('E-05: status.health 聚合 store/profiles/team 失败,render 出健康检�
 
 // ── WP-16 help / @ 归一 / WP-17 台账回落 ─────────────────────────────────────
 
-test('WP-16: relay action=help 给 13 个 action 各一行示例,不解析项目状态', async () => {
+test('WP-16: relay action=help 给 14 个 action 各一行示例,不解析项目状态', async () => {
   const h = build()
   try {
     // 故意不 seed 角色绑定/不建项目:help 仍必须可用
     const res = await call(h, { action: 'help' })
     assert.equal(res.status, 'help')
-    assert.equal(res.examples.length, 13)
+    assert.equal(res.examples.length, 14)
     assert.deepEqual(res.actions.sort(), [
       'ack', 'arbitrate', 'archive', 'cleanup', 'deactivate', 'kickoff', 'ledger',
-      'profile', 'providers', 'presets', 'release', 'send', 'status',
+      'profile', 'providers', 'presets', 'release', 'send', 'status', 'task',
     ].sort())
     for (const row of res.examples) {
       assert.equal(typeof row.example, 'string')
@@ -1711,6 +1711,13 @@ test('WP-16: relay action=help 给 13 个 action 各一行示例,不解析项目
     assert.match(text, /relay help/)
     for (const row of res.examples) assert.ok(text.includes(`${row.action}: `), `help 缺少 ${row.action}`)
     assert.equal(h.tool.parameters.properties.action.enum.includes('help'), true)
+    // M-06/D-14:task 的手动入口必须在 help 里,且 schema 带 taskId/taskStatus
+    assert.ok(res.actions.includes('task'))
+    const props = h.tool.parameters.properties
+    assert.equal(props.taskId.type, 'string')
+    assert.deepEqual(props.taskStatus.enum, ['completed', 'reopened'])
+    assert.equal(h.tool.parameters.properties.action.enum.includes('task'), true)
+    assert.equal(h.api.READONLY_OK_ACTIONS.includes('task'), false, 'task 是破坏性动作:只读角色不得放行')
   } finally { h.cleanup() }
 })
 
@@ -2027,5 +2034,276 @@ test('D-10 pendingAcks 上限 200:新增淘汰最旧,回执/status 显示 pendin
     assert.equal(st.pendingAcks.dropped, 1)
     assert.match(render(h, st), /淘汰/)
   } finally { h.cleanup() }
+})
+
+// ── M-06 / D-14:relay action=task(手动任务状态回写)────────────────────────────
+
+/** 任务板桩:list + changeStatus(host updateTask 的薄封装在 team.js 里)。 */
+function makeTaskBoard(tasks, opts = {}) {
+  const calls = { list: 0, changeStatus: [] }
+  const health = { listFailures: 0, lastError: '' }
+  const board = {
+    enabled: () => opts.enabled !== false,
+    unavailableReason: () => opts.reason || 'stub: Team 未启用',
+    summary: () => ({ enabled: opts.enabled !== false, total: tasks.length, pending: 0, inProgress: 0, completed: 0, ready: 0, tasks: [] }),
+    list() {
+      calls.list += 1
+      if (opts.listFails) { health.listFailures += 1; health.lastError = String(opts.listFails); return [] }
+      return tasks
+    },
+    health: () => ({ enabled: opts.enabled !== false, listFailures: health.listFailures, lastError: health.lastError }),
+    projectOf: () => '',
+    async changeStatus(rootAgent, task, next) {
+      calls.changeStatus.push({ rootAgentId: String((rootAgent && rootAgent.id) || ''), taskId: String((task && task.id) || ''), next, revision: Number(task && task.revision) })
+      if (opts.updateThrows) throw new Error(opts.updateThrows)
+      if (opts.updateResult) return opts.updateResult
+      return { ok: true, task: Object.assign({}, task, { status: next === 'completed' ? 'completed' : 'in_progress' }) }
+    },
+  }
+  return { board, calls, health }
+}
+
+function taskRow(over = {}) {
+  return Object.assign({
+    id: 'task-1', revision: 3, subject: '后端任务', status: 'in_progress', ownerName: 'be',
+    ready: false, blockedBy: [], writeScopes: [], writeScopeWarnings: [],
+  }, over)
+}
+
+test('D-14 action=task 权限:只有协调者/主会话可改任务状态,被拒连列表都不读', async () => {
+  const tb = makeTaskBoard([taskRow()])
+  const h = build({ teamBoard: tb.board })
+  try {
+    seedTeamSlot(h)
+    const denied = await call(h, { action: 'task', taskId: 'task-1' }, h.execFor('role-arch'))
+    assert.equal(denied.status, 'destructive_denied')
+    assert.equal(denied.action, 'task')
+    assert.equal(denied.callerRole, 'arch')
+    assert.equal(tb.calls.list, 0, '被拒不得触碰任务板')
+    assert.match(render(h, denied), /destructive_denied/)
+    // 协调者放行
+    const byCoord = await call(h, { action: 'task', taskId: 'task-1' }, h.execFor('role-pm'))
+    assert.equal(byCoord.status, 'ok')
+    assert.equal(tb.calls.changeStatus.length, 1)
+  } finally { h.cleanup() }
+})
+
+test('D-14 action=task completed:in_progress → complete;已 completed 幂等;不写台账', async () => {
+  const tb = makeTaskBoard([taskRow()])
+  const h = build({ teamBoard: tb.board })
+  try {
+    seedTeamSlot(h)
+    const ledgerBefore = h.slot.ledger.length
+    const res = await call(h, { action: 'task', taskId: 'task-1', note: '验收通过' }, h.exec)
+    assert.equal(res.status, 'ok')
+    assert.equal(res.action, 'task')
+    assert.equal(res.taskId, 'task-1')
+    assert.equal(res.taskStatus, 'completed')
+    assert.equal(res.changed, true)
+    assert.equal(res.previousStatus, 'in_progress')
+    assert.match(String(res.note), /备注:验收通过/, 'note 只是回执备注')
+    assert.equal(tb.calls.changeStatus.length, 1)
+    assert.equal(tb.calls.changeStatus[0].next, 'completed')
+    assert.equal(tb.calls.changeStatus[0].revision, 3, 'expectedRevision 取任务 revision')
+    assert.equal(h.slot.ledger.length, ledgerBefore, '任务回写不写台账')
+    const text = render(h, res)
+    assert.match(text, /task:task-1/)
+    assert.match(text, /已完成/)
+  } finally { h.cleanup() }
+
+  // 已经是 completed → 幂等 ok,不再调任务板
+  const tb2 = makeTaskBoard([taskRow({ status: 'completed' })])
+  const h2 = build({ teamBoard: tb2.board })
+  try {
+    const again = await call(h2, { action: 'task', taskId: 'task-1' }, h2.exec)
+    assert.equal(again.status, 'ok')
+    assert.equal(again.changed, false)
+    assert.equal(again.already, true)
+    assert.equal(tb2.calls.changeStatus.length, 0, '幂等不得重复改状态')
+    assert.match(render(h2, again), /幂等/)
+  } finally { h2.cleanup() }
+})
+
+test('D-14 action=task completed:pending → task_not_in_progress(不替 owner claim)', async () => {
+  const tb = makeTaskBoard([taskRow({ status: 'pending' })])
+  const h = build({ teamBoard: tb.board })
+  try {
+    const res = await call(h, { action: 'task', taskId: 'task-1' }, h.exec)
+    assert.equal(res.status, 'task_not_in_progress')
+    assert.equal(res.taskId, 'task-1')
+    assert.equal(res.previousStatus, 'pending')
+    assert.equal(tb.calls.changeStatus.length, 0)
+    assert.match(String(res.note), /claim|in_progress/)
+    assert.ok(Array.isArray(res.nextActions) && res.nextActions.length > 0)
+    assert.match(render(h, res), /task_not_in_progress/)
+  } finally { h.cleanup() }
+})
+
+test('D-14 action=task reopened:completed → reopen;其它 → task_not_completed', async () => {
+  const tb = makeTaskBoard([taskRow({ status: 'completed' })])
+  const h = build({ teamBoard: tb.board })
+  try {
+    const res = await call(h, { action: 'task', taskId: 'task-1', taskStatus: 'reopened' }, h.exec)
+    assert.equal(res.status, 'ok')
+    assert.equal(res.taskStatus, 'reopened')
+    assert.equal(res.changed, true)
+    assert.equal(tb.calls.changeStatus[0].next, 'reopened')
+    assert.match(render(h, res), /已重开/)
+  } finally { h.cleanup() }
+
+  const tb2 = makeTaskBoard([taskRow({ status: 'in_progress' })])
+  const h2 = build({ teamBoard: tb2.board })
+  try {
+    const bad = await call(h2, { action: 'task', taskId: 'task-1', taskStatus: 'reopened' }, h2.exec)
+    assert.equal(bad.status, 'task_not_completed')
+    assert.equal(bad.previousStatus, 'in_progress')
+    assert.equal(tb2.calls.changeStatus.length, 0)
+  } finally { h2.cleanup() }
+})
+
+test('D-14 action=task 查不到/不可用/参数错/任务板报错:状态名都明确', async () => {
+  // 不存在
+  const tb = makeTaskBoard([taskRow()])
+  const h = build({ teamBoard: tb.board })
+  try {
+    const missing = await call(h, { action: 'task', taskId: 'task-nope' }, h.exec)
+    assert.equal(missing.status, 'task_not_found')
+    assert.equal(missing.taskId, 'task-nope')
+    assert.equal(tb.calls.changeStatus.length, 0)
+    // 没传 taskId
+    const noId = await call(h, { action: 'task' }, h.exec)
+    assert.equal(noId.status, 'task_not_found')
+    assert.match(String(noId.note), /taskId/)
+    // taskStatus 非法
+    const badStatus = await call(h, { action: 'task', taskId: 'task-1', taskStatus: 'done' }, h.exec)
+    assert.equal(badStatus.status, 'task_bad_status')
+    assert.deepEqual(badStatus.available, ['completed', 'reopened'])
+    assert.equal(tb.calls.changeStatus.length, 0)
+    // 已删除任务按不存在处理
+    const tbDel = makeTaskBoard([taskRow({ status: 'deleted' })])
+    const hDel = build({ teamBoard: tbDel.board })
+    try {
+      const del = await call(hDel, { action: 'task', taskId: 'task-1' }, hDel.exec)
+      assert.equal(del.status, 'task_not_found')
+      assert.equal(tbDel.calls.changeStatus.length, 0)
+    } finally { hDel.cleanup() }
+  } finally { h.cleanup() }
+
+  // Team 未启用 → task_unavailable
+  const hOff = build()
+  try {
+    const off = await call(hOff, { action: 'task', taskId: 'task-1' }, hOff.exec)
+    assert.equal(off.status, 'task_unavailable')
+    assert.match(String(off.note), /任务板/)
+  } finally { hOff.cleanup() }
+
+  // 列表失败 → task_unavailable(不拿空列表冒充"没有任务")
+  const tbBad = makeTaskBoard([], { listFails: 'TEAM_TASKS_UNAVAILABLE' })
+  const hBad = build({ teamBoard: tbBad.board })
+  try {
+    const bad = await call(hBad, { action: 'task', taskId: 'task-1' }, hBad.exec)
+    assert.equal(bad.status, 'task_unavailable')
+    assert.match(String(bad.error || bad.note), /TEAM_TASKS_UNAVAILABLE/)
+  } finally { hBad.cleanup() }
+})
+
+test('D-14 action=task 任务板改状态失败(返回失败/抛错)→ task_error,绝不冒异常', async () => {
+  const tb = makeTaskBoard([taskRow()], { updateResult: { ok: false, reason: 'TEAM_TASK_UNAUTHORIZED' } })
+  const h = build({ teamBoard: tb.board })
+  try {
+    const res = await call(h, { action: 'task', taskId: 'task-1' }, h.exec)
+    assert.equal(res.status, 'task_error')
+    assert.match(String(res.error), /TEAM_TASK_UNAUTHORIZED/)
+    assert.equal(h.slot.ledger.length, 0, '失败不写台账')
+  } finally { h.cleanup() }
+
+  const tb2 = makeTaskBoard([taskRow()], { updateThrows: 'TEAM_TASK_REVISION_CONFLICT' })
+  const h2 = build({ teamBoard: tb2.board })
+  try {
+    const thrown = await call(h2, { action: 'task', taskId: 'task-1' }, h2.exec)
+    assert.equal(thrown.status, 'task_error')
+    assert.match(String(thrown.error), /TEAM_TASK_REVISION_CONFLICT/)
+  } finally { h2.cleanup() }
+})
+
+// ── D-15:ack TTL(30 分钟 overdue,只提醒)────────────────────────────────────
+
+/** 生成 `NOW - ms` 的本地时间戳(与 makeTS / sentAt 同一口径)。 */
+function tsAgo(ms) {
+  const d = new Date(Date.now() - ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function seedAcks(slot, rows) {
+  slot.pendingAcks = {}
+  for (const [id, over] of Object.entries(rows)) {
+    slot.pendingAcks[id] = Object.assign({
+      from: 'pm', to: 'arch', expectsAck: true, state: 'sent', sentAt: tsAgo(60 * 1000),
+      ackedAt: '', doneAt: '', delivery: { ok: true, via: 'subagent-direct' }, summary: '消息摘要',
+    }, over)
+  }
+}
+
+test('D-15 ack TTL:sent 超 30 分钟标 overdue(只提醒,不改状态/不重发/不落盘)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    seedAcks(h.slot, {
+      'm-old-0001': { sentAt: tsAgo(31 * 60 * 1000) },
+      'm-new-0002': { sentAt: tsAgo(60 * 1000) },
+      'm-acked-0003': { state: 'acked', sentAt: tsAgo(120 * 60 * 1000), ackedAt: tsAgo(100 * 60 * 1000) },
+      'm-done-0004': { state: 'done', sentAt: tsAgo(180 * 60 * 1000), ackedAt: tsAgo(170 * 60 * 1000), doneAt: tsAgo(160 * 60 * 1000) },
+    })
+    const before = h.saveCalls.count
+    const st = await call(h, { action: 'status' }, h.execFor('role-pm'))
+    assert.equal(st.pendingAcks.sent, 2)
+    assert.equal(st.pendingAcks.overdue, 1)
+    assert.equal(st.pendingAcks.ttlMs, 30 * 60 * 1000)
+    const rowOf = (id) => st.pendingAcks.rows.find((r) => r.msgId === id)
+    assert.equal(rowOf('m-old-0001').overdue, true)
+    assert.equal(rowOf('m-new-0002').overdue, false)
+    assert.equal(rowOf('m-acked-0003').overdue, false)
+    assert.equal(rowOf('m-done-0004').overdue, false)
+    assert.equal(h.slot.pendingAcks['m-old-0001'].state, 'sent', 'TTL 只提醒:不得自动改状态')
+    assert.equal(h.saveCalls.count, before, 'status 只读:不得落盘')
+    assert.ok(st.nextActions.some((x) => /超过 30 分钟/.test(x)), `brief nextActions 要有提醒:${st.nextActions.join(' | ')}`)
+    const text = render(h, st)
+    assert.match(text, /待确认 2 条,其中 1 条已超过 30 分钟未确认\(仅提醒,不自动改状态\/不重发\)/)
+    assert.match(text, /⚠️ overdue/)
+    // verbose 面板每条也带 overdue 标记
+    const full = await call(h, { action: 'status', verbose: true }, h.execFor('role-pm'))
+    const fullText = render(h, full)
+    assert.match(fullText, /待确认 2 条,其中 1 条已超过 30 分钟未确认\(仅提醒,不自动改状态\/不重发\)/)
+    assert.match(fullText, /m-old-0001[^\n]*⚠️ overdue/)
+  } finally { h.cleanup() }
+})
+
+test('D-15 ack TTL 无 overdue 时不啰嗦;profile.relay.ackTtlMs 可覆盖(Number(...)||默认)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    seedAcks(h.slot, { 'm-new-0002': { sentAt: tsAgo(60 * 1000) } })
+    const st = await call(h, { action: 'status' }, h.execFor('role-pm'))
+    assert.equal(st.pendingAcks.overdue, 0)
+    const text = render(h, st)
+    assert.equal(/已超过 30 分钟未确认/.test(text), false, '没有 overdue 不出现 TTL 行')
+    assert.equal(/⚠️ overdue/.test(text), false)
+    assert.equal(st.nextActions.some((x) => /超过 30 分钟/.test(x)), false)
+  } finally { h.cleanup() }
+
+  // 档案覆盖:1 分钟 TTL → 5 分钟前的 sent 就 overdue(默认 30 分钟不会)
+  const profile = makeProfile({
+    relay: { limit: 5, windowMs: 600000, autoDeliver: true, waitTimeoutMs: 900000, replyClosesWait: true, ackTtlMs: 60 * 1000 },
+  })
+  const h2 = build({ profile })
+  try {
+    seedTeamSlot(h2)
+    seedAcks(h2.slot, { 'm-old-0001': { sentAt: tsAgo(5 * 60 * 1000) } })
+    const st = await call(h2, { action: 'status' }, h2.execFor('role-pm'))
+    assert.equal(st.pendingAcks.ttlMs, 60 * 1000, 'profile.relay.ackTtlMs 生效')
+    assert.equal(st.pendingAcks.overdue, 1)
+    assert.match(render(h2, st), /其中 1 条已超过 1 分钟未确认/)
+  } finally { h2.cleanup() }
 })
 

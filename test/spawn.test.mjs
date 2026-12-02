@@ -404,6 +404,16 @@ test('任务板:先建任务,派成功后 reassign 给子会话', async () => {
   assert.match(h.calls.startActivation[0].prompt[0].text, /任务板/)
 })
 
+test('M-06:建任务时把角色写进 spec.role(供任务板打 role 标签,按角色回写完成)', async () => {
+  const h = makeEnv()
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: '做后端' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(h.calls.createTask.length, 1)
+  assert.equal(h.calls.createTask[0].role, 'be')
+  // 项目根继续写归一后的值(B-10);role 与 project 同时存在
+  assert.equal(h.calls.createTask[0].project, 'f:/fake/project')
+})
+
 test('DUPLICATE_AGENT_NAME:换项目后缀/自动名重试', async () => {
   let n = 0
   const h = makeEnv()
