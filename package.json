@@ -25,6 +25,7 @@
     "check:docs": "node scripts/check-docs.mjs",
     "check:preset": "node scripts/sync-preset.mjs --check",
     "measure:tokens": "node scripts/measure-tokens.mjs",
+    "doctor": "node scripts/doctor.mjs",
     "preflight": "node scripts/preflight.mjs"
   },
   "files": [

@@ -32,7 +32,7 @@ node install.mjs --profile desktop  # 桌面版；裸名 = $DSH_HOME/profiles/de
 node install.mjs --uninstall        # 只撤受管段（包文件/旧目录留档不动）
 ```
 
-组合层由 **HMR 生效**（监听 profile manifest 与用户 `cordis.patch.yml`；插件 `lib/` 源码不在默认监听范围，改它要重启）。验证要**三步**：① `node scripts/check-host-contract.mjs` 退出码 0（比对预设行列表、包是否存在，并静态检查 `subagent`/`agentTeams` 的 API 形状）；② 新建会话的预设名册里「工作流模式」那张卡片没有「加载失败」红字；③ **真实冒烟**——在该工作流会话里 `relay action=providers` 应列出 provider，`relay_spawn role=pm` 应回 `status:spawned` / `transport:subagent`（看到 `startActivation ... TypeError` 就是宿主/插件契约漂移，检查器看不出来）。⚠️ `plugin_manager list_plugins` 里 `preset-dsh-dev-workflow` 的 `fiberPhase=active` **不能当验证**——它只说明声明行挂上了，预设内部的挂载失败不会改变它。另：status/spawn 回执带 **lib/ 源码指纹**（`versions.build.changed`），只改 `lib/` 不升 `package.json` 版本时也会提示"源码已变，重启 DSH"。
+组合层由 **HMR 生效**（监听 profile manifest 与用户 `cordis.patch.yml`；插件 `lib/` 源码不在默认监听范围，改它要重启）。验证要**三步**：① `node scripts/check-host-contract.mjs` 退出码 0（比对预设行列表、包是否存在，并静态检查 `subagent`/`agentTeams` 的 API 形状）；排障先跑只读自检 `node scripts/doctor.mjs --profile desktop`（profile/包/组合层/state/档案/待处理项）；② 新建会话的预设名册里「工作流模式」那张卡片没有「加载失败」红字；③ **真实冒烟**——在该工作流会话里 `relay action=providers` 应列出 provider，`relay_spawn role=pm` 应回 `status:spawned` / `transport:subagent`（看到 `startActivation ... TypeError` 就是宿主/插件契约漂移，检查器看不出来）。⚠️ `plugin_manager list_plugins` 里 `preset-dsh-dev-workflow` 的 `fiberPhase=active` **不能当验证**——它只说明声明行挂上了，预设内部的挂载失败不会改变它。另：status/spawn 回执带 **lib/ 源码指纹**（`versions.build.changed`），只改 `lib/` 不升 `package.json` 版本时也会提示"源码已变，重启 DSH"。
 
 > ⚠️ 两条路**只走一条**（都做会留两份同 id 声明，后应用的 profile 补丁层会静默覆盖 bundle 层）。已通过 bundle/link 装过时，路线二会以退出码 2 拒绝——先 `dsh plugin remove dsh-dev-workflow`。别在 profile 跑 `npm install`（那是 pnpm 工程），也别往 `cordis.patch.yml` 插**顶层** `- id: dsh-dev-workflow` 行（会挂到每个会话）；正确形状是缩进在预设的 `config.plugins` 里。
 
@@ -241,6 +241,8 @@ relay action=archive                              # 保留历史、清等待/解
 node scripts/check-host-contract.mjs                 # 默认取运行中的宿主（由 DSH_INSTALL_DIR 推导），其次安装目录
 node scripts/check-host-contract.mjs --app <path>    # 或显式指定宿主 app.asar（也支持 --app=<asar>）
 node scripts/check-host-contract.mjs --require       # 门禁模式：缺 asar/宿主源/预设 → exit 2（CI/发布用）
+node scripts/doctor.mjs --profile desktop            # 只读自检：profile/包/组合层/state/档案/待处理项
+node scripts/preflight.mjs                           # 发布前一条命令：测试 + 契约(缺宿主标黄) + Token + 快照 + 文档
 ```
 
 它会逐行比对宿主内置的 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`、检查快照引用的包在宿主里是否都存在；并从宿主源里静态核对 `@deepseek-ai/dsh-subagent` 的 `SubagentStartRequest` 是否仍把 `parent`/`prompt` 放顶层、`@deepseek-ai/dsh-agent-team` 是否仍是任务板（不是旧 mailbox）。包声明了 `engines.dsh` 时还会核对宿主版本（本包已不声明，故跳过）。**任何一行导入失败都会让整条预设判 broken**：设置/新建会话里那张卡片会打「加载失败」并显示原因，选中它也起不了会话。上一版快照（按 0.2.1-rc.3 对齐）的「加载失败」就是 `@deepseek-ai/dsh-tool-subagent-control/list-agents` 这个子路径在 0.2.2 被删除导致的。组合层注释与快照同步纪律已外移到 [`docs/preset-notes.md`](./docs/preset-notes.md)。
