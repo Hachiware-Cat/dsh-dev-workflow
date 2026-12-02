@@ -47,7 +47,7 @@ dsh-dev-workflow 的 bundle 层:**声明本插件自带的那一个 agent preset
 于是「本插件唯一的组合行」从 preset 目录搬到了这里:
   `config.plugins` 的最后一行把自己(main = lib/feature.js)挂进该 preset 的 standing scope,
   注册进**那个预设的层** —— 只有选中 dsh-dev-workflow 的会话才装得上本插件
-  (4 个工具面 + 5 个 deprecated 旧名)与 24 份随包技能,别的预设的会话一个字节都不装,
+  (4 个工具面)与 24 份随包技能,别的预设的会话一个字节都不装,
   从没开过该预设的宿主进程根本不会 import lib/feature.js。宿主平面**没有**常驻行,
   设置里也**没有**总开关。
 
@@ -260,7 +260,7 @@ the model-facing tool is per-session.
 
 ```text
 The 4 tool faces (`relay`, `relay_spawn`, `workflow_state`, `api_contract`),
-their 5 deprecated aliases, and the 24 bundled skills enter the process through
+their 4 tool faces, and the 24 bundled skills enter the process through
 THIS row and no other. It sits in the preset rather than the host composition
 on purpose: the standing mount this file composes is the registration scope,
 so `ctx.tools.register()` and the bundled `ctx.skills` provider land in THIS
@@ -285,4 +285,4 @@ installed" true: no package, no row, no module.
 1. **新注释写这里,不要回填 `cordis.patch.yml`**;组合层只保留一行文件头说明。`install.mjs` 逐字物化包根正文,回填会造成包内/profile 两份注释漂移。
 2. `cordis.patch.yml` 第一行必须保留 `# dsh-dev-workflow 的 bundle 层` 前缀:`test/install.test.mjs` 用它断言"包根正文顶层注释只出现一次"。
 3. 改行列表后固定跑:`node scripts/check-host-contract.mjs --require`、`node --test test/checker-args.test.mjs test/install.test.mjs`(或 `npm test`)。
-4. 已知残留:`persona.suffix` 内仍写着"本插件七个工具"——那是**有效 YAML 行**,本次 P-03 只外移注释、未改内容;下次修改 persona 时同步改成"4 个工具面 + 5 个 deprecated 旧名"。
+4. 已解决:`persona.suffix` 原写"本插件七个工具",0.1.0 已改为 4 个工具面;0.2.0 删除旧名后进一步简化为"4 个工具面"。

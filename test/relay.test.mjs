@@ -1549,6 +1549,64 @@ test('M-10 熔断阈值来自 profile.relay.limit(显式 0 生效),文案说明�
   } finally { h0.cleanup() }
 })
 
+// ── WP-15 M-08/M-09:角色存活与切档清场 ─────────────────────────────────────
+
+test('M-08: status 报悬空绑定;重派会自动重绑,不需要 force', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.rt.agentsSvc = () => ({ get: (id) => (String(id) === 'm-pm' ? { id: 'm-pm' } : null) })
+    const st = await call(h, { action: 'status' })
+    assert.equal(Array.isArray(st.staleBindings), true)
+    const roles = st.staleBindings.map((x) => x.role).sort()
+    assert.deepEqual(roles, ['arch', 'qa'], '只报宿主明确不认识的绑定')
+    assert.match(render(h, st), /悬空绑定|绑定已悬空/)
+    assert.match(render(h, st), /自动重绑/)
+  } finally { h.cleanup() }
+})
+
+test('D-13: profile 切换默认先要确认;confirm=true 才解绑/清等待/清熔断桶/interrupt', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.rt.profileTable = () => ({ standard: makeProfile(), review: makeProfile({ id: 'review', roles: [{ id: 'arch' }, { id: 'qa', readonly: true }] }) })
+    h.rt.currentProfileId = () => 'standard'
+    const setCalls = []
+    h.rt.setActiveProfile = (r, id) => { setCalls.push(id) }
+    const unboundCalls = []
+    h.rt.roles.unbindAll = () => {
+      const keys = Object.keys(h.slot.roleAgents)
+      h.slot.roleAgents = {}
+      unboundCalls.push(keys)
+      return keys
+    }
+    const coord = h.api.coordinatorFor(ROOT, h.rt.resolveProfile(ROOT, undefined).profile)
+    coord.markWait('pm', 'arch', '在等')
+    coord.relayTs['pm\u0000arch\u0000standard@F:/fake/project'] = [Date.now()]
+
+    const needs = await call(h, { action: 'profile', profile: 'review' })
+    assert.equal(needs.status, 'profile_switch_needs_confirm')
+    assert.equal(setCalls.length, 0, '未经确认不得切换')
+    assert.equal(Object.keys(h.slot.roleAgents).length, 3)
+    assert.equal(Object.keys(coord.waiting).length, 1)
+    assert.match(render(h, needs), /切档预览/)
+    assert.match(String(needs.note), /confirm=true/)
+
+    const ok = await call(h, { action: 'profile', profile: 'review', confirm: true })
+    assert.equal(ok.status, 'ok')
+    assert.deepEqual(setCalls, ['review'])
+    assert.deepEqual(ok.cleanup.unboundRoles.sort(), ['arch', 'pm', 'qa'])
+    assert.deepEqual(ok.cleanup.releasedWaits, ['pm'])
+    assert.equal(ok.cleanup.clearedCircuits, 1)
+    assert.deepEqual(ok.cleanup.stoppedSessions.sort(), ['arch', 'pm', 'qa'])
+    assert.equal(h.subCalls.interrupt.length, 3)
+    assert.equal(Object.keys(h.slot.roleAgents).length, 0)
+    assert.equal(Object.keys(coord.waiting).length, 0)
+    assert.equal(Object.keys(coord.relayTs).length, 0)
+    assert.match(render(h, ok), /切档清场/)
+  } finally { h.cleanup() }
+})
+
 // ── WP-11 只读台账(B-28/T-06)与 B-22/B-24 收尾 ─────────────────────────────
 
 test('B-28 只读台账:只回行数+最近 5 行摘要,不回全文、不指示 write', async () => {
@@ -1634,15 +1692,15 @@ test('E-05: status.health 聚合 store/profiles/team 失败,render 出健康检�
 
 // ── WP-16 help / @ 归一 / WP-17 台账回落 ─────────────────────────────────────
 
-test('WP-16: relay action=help 给 12 个 action 各一行示例,不解析项目状态', async () => {
+test('WP-16: relay action=help 给 13 个 action 各一行示例,不解析项目状态', async () => {
   const h = build()
   try {
     // 故意不 seed 角色绑定/不建项目:help 仍必须可用
     const res = await call(h, { action: 'help' })
     assert.equal(res.status, 'help')
-    assert.equal(res.examples.length, 12)
+    assert.equal(res.examples.length, 13)
     assert.deepEqual(res.actions.sort(), [
-      'arbitrate', 'archive', 'cleanup', 'deactivate', 'kickoff', 'ledger',
+      'ack', 'arbitrate', 'archive', 'cleanup', 'deactivate', 'kickoff', 'ledger',
       'profile', 'providers', 'presets', 'release', 'send', 'status',
     ].sort())
     for (const row of res.examples) {
@@ -1699,3 +1757,275 @@ test('WP-17: ledger 回落正文超 8000 字 → 默认只回摘要+写盘指令
     assert.equal(full.documentChars, res.documentChars)
   } finally { h.cleanup() }
 })
+
+// ── WP-14 / D-10:显式 ack ──────────────────────────────────────────────────
+
+/** 转义正则里的字面量(msgId 含 `-`,不转义也安全;统一处理避免踩坑)。 */
+function reEsc(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
+
+test('D-10 send expectsAck=true:生成 msgId、正文附确认指引、槽里记 pendingAcks(只存摘要)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const res = await call(h, { to: 'arch', msg: '请确认问题正文', expectsAck: true }, h.execFor('role-pm'))
+    assert.equal(res.status, 'ok')
+    assert.equal(res.expectsAck, true)
+    assert.match(String(res.msgId), /^m-[0-9a-z]+-[0-9a-z]{4}$/)
+
+    // 投递正文 = 原有转发包装 + 原正文 + 一行指引;正文主体不得被改写
+    const sent = h.subCalls.sendMessage.at(-1)
+    const delivered = sent.content[0].text
+    const guide = `【确认】收到后请调用 relay action=ack msgId=${res.msgId}(读完/处理完可 action=ack state=done)`
+    assert.ok(delivered.includes('请确认问题正文'), `正文主体必须原样保留:${delivered}`)
+    assert.ok(delivered.trimEnd().endsWith(guide), `指引必须在正文末尾:${delivered}`)
+    assert.ok(delivered.indexOf('请确认问题正文') < delivered.indexOf('【确认】'), '先正文后指引')
+
+    // pendingAcks 形状:跟台账一样只存摘要,不存全文
+    const rec = h.slot.pendingAcks[res.msgId]
+    assert.ok(rec, '槽里必须有 pendingAcks[msgId]')
+    assert.equal(rec.from, 'pm')
+    assert.equal(rec.to, 'arch')
+    assert.equal(rec.expectsAck, true)
+    assert.equal(rec.state, 'sent')
+    assert.equal(rec.ackedAt, '')
+    assert.equal(rec.doneAt, '')
+    assert.equal(rec.delivery.ok, true)
+    assert.match(String(rec.delivery.via), /subagent/)
+    assert.equal(rec.summary, '请确认问题正文')
+    assert.equal(typeof rec.sentAt, 'string')
+    assert.ok(rec.sentAt.length >= 10)
+    // 台账摘要仍是原文(指引行不算正文)
+    assert.equal(h.slot.ledger.at(-1).summary, '请确认问题正文')
+    // 随现有 persist 落盘
+    assert.ok(h.saveCalls.count > 0, 'send expectsAck 必须落盘')
+
+    const out = render(h, res)
+    assert.match(out, new RegExp(`msgId=${reEsc(res.msgId)}`))
+    assert.match(out, /确认回执/)
+  } finally { h.cleanup() }
+})
+
+test('D-10 目标 ack:状态 acked、台账 ✅ 已确认、status 显示计数与行(只读 status 不改状态)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const sent = await call(h, { to: 'arch', msg: '请确认 A', expectsAck: true }, h.execFor('role-pm'))
+    assert.equal(sent.status, 'ok')
+    const ledgerBefore = h.slot.ledger.length
+    const acked = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-arch'))
+    assert.equal(acked.status, 'ok')
+    assert.equal(acked.msgId, sent.msgId)
+    assert.equal(acked.state, 'acked')
+    assert.equal(acked.from, 'arch')
+    assert.equal(acked.to, 'pm')
+    assert.notEqual(acked.delegated, true, '目标本人确认不得标 delegated')
+    assert.equal(acked.persisted, true)
+
+    const rec = h.slot.pendingAcks[sent.msgId]
+    assert.equal(rec.state, 'acked')
+    assert.ok(rec.ackedAt)
+    assert.equal(rec.doneAt, '')
+    assert.equal(h.slot.ledger.length, ledgerBefore + 1)
+    const row = h.slot.ledger.at(-1)
+    assert.equal(row.status, '✅ 已确认')
+    assert.equal(row.from, 'arch')
+    assert.equal(row.to, 'pm')
+    assert.equal(row.summary, '请确认 A')
+    assert.match(String(row.note), new RegExp(`msgId=${reEsc(sent.msgId)}`))
+
+    const before = h.saveCalls.count
+    const st = await call(h, { action: 'status' }, h.execFor('role-pm'))
+    assert.equal(st.pendingAcks.sent, 0)
+    assert.equal(st.pendingAcks.acked, 1)
+    assert.equal(st.pendingAcks.done, 0)
+    assert.equal(st.pendingAcks.total, 1)
+    assert.ok(st.pendingAcks.rows.some((r) => r.msgId === sent.msgId && r.state === 'acked'))
+    assert.equal(h.saveCalls.count, before, 'status 只读:不得落盘')
+    const text = render(h, st)
+    assert.match(text, /确认回执/)
+    assert.match(text, /已确认/)
+    assert.match(text, new RegExp(reEsc(sent.msgId)))
+    assert.match(text, /@pm→@arch/)
+  } finally { h.cleanup() }
+})
+
+test('D-10 越权 ack → ack_denied(非目标、非协调者、非主会话)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const sent = await call(h, { to: 'arch', msg: '询问 A', expectsAck: true }, h.execFor('role-pm'))
+    const denied = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-be'))
+    assert.equal(denied.status, 'ack_denied')
+    assert.equal(denied.callerRole, 'be')
+    assert.equal(denied.target, 'arch')
+    assert.match(String(denied.note), /只有消息目标 @arch 能确认/)
+    assert.match(render(h, denied), /ack_denied/)
+    // 被拒不得改状态/写台账
+    assert.equal(h.slot.pendingAcks[sent.msgId].state, 'sent')
+    assert.equal(h.slot.ledger.at(-1).status, '✅ 已转发')
+  } finally { h.cleanup() }
+})
+
+test('D-10 未知/缺失 msgId → ack_unknown,不崩、不改台账', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const ledgerBefore = h.slot.ledger.length
+    const unknown = await call(h, { action: 'ack', msgId: 'm-nope-0000' }, h.execFor('role-arch'))
+    assert.equal(unknown.status, 'ack_unknown')
+    assert.match(String(unknown.note), /没有 msgId=m-nope-0000/)
+    const missing = await call(h, { action: 'ack' }, h.execFor('role-arch'))
+    assert.equal(missing.status, 'ack_unknown')
+    assert.match(String(missing.note), /需要 msgId/)
+    const badState = await call(h, { action: 'ack', msgId: 'm-x-0000', state: 'read' }, h.execFor('role-arch'))
+    assert.equal(badState.status, 'ack_unknown', '未知 id 先判存在性(bad state 不掩盖 unknown)')
+    assert.equal(h.slot.ledger.length, ledgerBefore, '失败回执不得写台账')
+  } finally { h.cleanup() }
+})
+
+test('D-10 幂等:重复 ack 回 already:true;done 不可回退;done 后再 ack 仍幂等', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const sent = await call(h, { to: 'arch', msg: '确认幂等', expectsAck: true }, h.execFor('role-pm'))
+    const first = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-arch'))
+    assert.equal(first.state, 'acked')
+    const ledgerAfterFirst = h.slot.ledger.length
+    const ackedAt = h.slot.pendingAcks[sent.msgId].ackedAt
+    const second = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-arch'))
+    assert.equal(second.status, 'ok')
+    assert.equal(second.already, true)
+    assert.equal(second.state, 'acked')
+    assert.equal(h.slot.ledger.length, ledgerAfterFirst, '重复 ack 不得重复写台账')
+    assert.equal(h.slot.pendingAcks[sent.msgId].ackedAt, ackedAt, '重复 ack 不得改时间')
+
+    // ack → done 升级
+    const done = await call(h, { action: 'ack', msgId: sent.msgId, state: 'done' }, h.execFor('role-arch'))
+    assert.equal(done.status, 'ok')
+    assert.equal(done.state, 'done')
+    assert.notEqual(done.already, true)
+    assert.equal(h.slot.pendingAcks[sent.msgId].ackedAt, ackedAt, 'done 升级保留首次 ack 时间')
+    assert.ok(h.slot.pendingAcks[sent.msgId].doneAt)
+    assert.equal(h.slot.ledger.at(-1).status, '✅ 已处理')
+    const ledgerAfterDone = h.slot.ledger.length
+
+    // done 后再 ack(或不改)是幂等,不降级
+    const late = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-arch'))
+    assert.equal(late.status, 'ok')
+    assert.equal(late.already, true)
+    assert.equal(late.state, 'done')
+    assert.equal(h.slot.pendingAcks[sent.msgId].state, 'done')
+    assert.equal(h.slot.ledger.length, ledgerAfterDone)
+    assert.equal(h.slot.pendingAcks[sent.msgId].doneAt, done.doneAt)
+  } finally { h.cleanup() }
+})
+
+test('D-10 协调者/主会话可代 ack,回执点 delegated=true', async () => {
+  // ① 主会话发给目标 → 协调者代确认
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const sent = await call(h, { to: 'arch', msg: '主会话问 arch', expectsAck: true })
+    assert.equal(sent.from, '(主会话)')
+    const byCoord = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-pm'))
+    assert.equal(byCoord.status, 'ok')
+    assert.equal(byCoord.delegated, true)
+    assert.equal(byCoord.from, 'pm')
+    assert.equal(byCoord.to, '(主会话)')
+    assert.match(String(byCoord.delegatedNote), /delegated=true/)
+    assert.equal(h.slot.ledger.at(-1).from, 'pm', '台账 from = 实际 ack 人')
+    assert.equal(h.slot.ledger.at(-1).to, '(主会话)', '台账 to = 原 from')
+  } finally { h.cleanup() }
+
+  // ② 角色发给目标 → 主会话代确认(actor 记 (主会话))
+  const h2 = build()
+  try {
+    seedTeamSlot(h2)
+    const sent = await call(h2, { to: 'arch', msg: 'pm 问 arch', expectsAck: true }, h2.execFor('role-pm'))
+    const byMain = await call(h2, { action: 'ack', msgId: sent.msgId, state: 'done' })
+    assert.equal(byMain.status, 'ok')
+    assert.equal(byMain.delegated, true)
+    assert.equal(byMain.from, '(主会话)')
+    assert.equal(byMain.to, 'pm')
+    assert.equal(byMain.state, 'done')
+    assert.equal(h2.slot.ledger.at(-1).from, '(主会话)')
+  } finally { h2.cleanup() }
+})
+
+test('D-10 投递失败仍可追溯:pendingAcks 记 delivery_failed,status 计数可见', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.subModes.send = 'throw'
+    const res = await call(h, { to: 'arch', msg: '失败也要留下痕迹', expectsAck: true }, h.execFor('role-pm'))
+    assert.equal(res.status, 'delivery_failed')
+    assert.ok(res.msgId, '投递失败也必须回 msgId 供追溯')
+    assert.equal(res.expectsAck, true)
+    const rec = h.slot.pendingAcks[res.msgId]
+    assert.ok(rec)
+    assert.equal(rec.state, 'delivery_failed')
+    assert.equal(rec.delivery.ok, false)
+    assert.equal(rec.summary, '失败也要留下痕迹')
+    const st = await call(h, { action: 'status' }, h.execFor('role-pm'))
+    assert.equal(st.pendingAcks.failed, 1)
+    assert.equal(st.pendingAcks.sent, 0)
+    const text = render(h, st)
+    assert.match(text, /投递失败/)
+    // 失败不假装已送达:回执渲染点名
+    assert.match(render(h, res), /投递失败/)
+  } finally { h.cleanup() }
+})
+
+test('D-10 只读角色可以 ack(ack 在白名单,只写插件私有状态)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    assert.ok(h.api.READONLY_OK_ACTIONS.includes('ack'), 'ack 必须在只读 action 白名单')
+    // pm → qa(qa 是只读角色,也是本条消息的目标)
+    const sent = await call(h, { to: 'qa', msg: '请 QA 确认', expectsAck: true }, h.execFor('role-pm'))
+    const acked = await call(h, { action: 'ack', msgId: sent.msgId }, h.execFor('role-qa'))
+    assert.equal(acked.status, 'ok')
+    assert.equal(acked.state, 'acked')
+    assert.equal(h.slot.pendingAcks[sent.msgId].state, 'acked')
+  } finally { h.cleanup() }
+})
+
+test('D-10 旧槽无 pendingAcks:status 正常给零计数,send 时才创建', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    assert.equal(h.slot.pendingAcks, undefined, '夹具故意是旧槽形状')
+    const st = await call(h, { action: 'status' }, h.execFor('role-pm'))
+    assert.equal(st.pendingAcks.total, 0)
+    assert.equal(st.pendingAcks.dropped, 0)
+    assert.equal(h.slot.pendingAcks, undefined, 'status 只读:不得顺手创建 pendingAcks')
+    const sent = await call(h, { to: 'arch', msg: '旧槽也能 ack', expectsAck: true }, h.execFor('role-pm'))
+    assert.equal(sent.status, 'ok')
+    assert.ok(h.slot.pendingAcks[sent.msgId])
+  } finally { h.cleanup() }
+})
+
+test('D-10 pendingAcks 上限 200:新增淘汰最旧,回执/status 显示 pendingAcksDropped', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.slot.pendingAcks = {}
+    for (let i = 0; i < 200; i += 1) {
+      h.slot.pendingAcks[`m-old-${String(i).padStart(4, '0')}`] = {
+        from: 'pm', to: 'arch', expectsAck: true, state: 'done',
+        sentAt: `2026-01-${String(1 + (i % 28)).padStart(2, '0')} 00:00:00`,
+        ackedAt: '', doneAt: '', delivery: { ok: true, via: 'x' }, summary: 'old',
+      }
+    }
+    const res = await call(h, { to: 'arch', msg: '第 201 条待确认', expectsAck: true }, h.execFor('role-pm'))
+    assert.equal(res.status, 'ok')
+    assert.equal(Object.keys(h.slot.pendingAcks).length, 200)
+    assert.ok(h.slot.pendingAcks[res.msgId])
+    assert.equal(h.slot.pendingAcksDropped, 1)
+    assert.equal(res.pendingAcksDropped, 1)
+    const st = await call(h, { action: 'status' }, h.execFor('role-pm'))
+    assert.equal(st.pendingAcks.dropped, 1)
+    assert.match(render(h, st), /淘汰/)
+  } finally { h.cleanup() }
+})
+

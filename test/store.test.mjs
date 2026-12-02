@@ -327,6 +327,31 @@ test('角色绑定按 key 三向:跟随磁盘(对端删除的绑定不再复活,
   assert.ok(disk.projects['r:/p'].roleAgents.qa)
 })
 
+test('D-10 pendingAcks 跨实例合并:按 msgId 并集,状态取更后一档', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
+  const sa = A.slotOf('r:/p', 'standard')
+  sa.pendingAcks = {
+    m1: { from: 'pm', to: 'be', state: 'acked', sentAt: '2026-01-01 00:00:00', ackedAt: '2026-01-01 00:00:01', doneAt: '', summary: 'a' },
+    m2: { from: 'pm', to: 'qa', state: 'sent', sentAt: '2026-01-01 00:00:02', ackedAt: '', doneAt: '', summary: 'b' },
+  }
+  A.save()
+
+  const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
+  const sb = B.slotOf('r:/p', 'standard')
+  sb.pendingAcks.m1 = Object.assign({}, sb.pendingAcks.m1, { state: 'done', doneAt: '2026-01-02 00:00:00' })
+  sb.pendingAcks.m3 = { from: 'be', to: 'pm', state: 'sent', sentAt: '2026-01-01 00:00:03', ackedAt: '', doneAt: '', summary: 'c' }
+  B.save()
+  A.save()
+
+  const disk = readDisk(dir)
+  const acks = disk.projects['r:/p'].pendingAcks
+  assert.equal(acks.m1.state, 'done', '对端把 m1 升到 done,合并不得回退')
+  assert.ok(acks.m2, '对端未见过的 m2 必须保留')
+  assert.equal(acks.m2.state, 'sent')
+  assert.ok(acks.m3, '对端新增的 m3 必须进来')
+})
+
 test('lifetime 跨实例合并:按键取 max,不吞掉对方累计', () => {
   const dir = tmpDir()
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
@@ -1039,3 +1064,106 @@ test('WP-09 迁移写盘失败:磁盘原样保留、回 migration_failed + 备�
     fs.renameSync = originalRename
   }
 })
+
+// ── WP-14 / D-10:显式 ack 的槽字段 pendingAcks ─────────────────────────────
+
+test('D-10 pendingAcks:旧槽缺省归一为 {},条目字段补默认,非法条目丢弃', () => {
+  // 旧槽(盘上没有 pendingAcks)必须静默兼容,不报形状异常
+  const old = normalizeSlot({ project: 'R' })
+  assert.deepEqual(old.slot.pendingAcks, {})
+  assert.equal(old.slot.pendingAcksDropped, 0)
+  assert.equal(old.fixups.indexOf('pendingAcks'), -1, '旧槽缺字段是兼容,不是形状异常')
+
+  const norm = normalizeSlot({
+    project: 'R',
+    pendingAcks: {
+      'm-abc-0001': { from: 'pm', to: 'arch', sentAt: '2026-12-02 10:00:00', delivery: { ok: true, via: 'subagent-direct' } },
+      'm-abc-0002': {
+        from: 'pm', to: 'qa', expectsAck: true, state: 'done', sentAt: '2026-12-02 10:01:00',
+        ackedAt: '2026-12-02 10:02:00', doneAt: '2026-12-02 10:03:00',
+        delivery: { ok: false, via: '' }, summary: '摘要',
+      },
+      'm-bad-1': 'not-an-object',
+      'm-bad-2': { state: 'weird', delivery: 'nope' },
+    },
+  })
+  const live = norm.slot.pendingAcks['m-abc-0001']
+  assert.equal(live.expectsAck, true, 'expectsAck 缺省补 true')
+  assert.equal(live.state, 'sent', 'state 缺省补 sent')
+  assert.equal(live.ackedAt, '')
+  assert.equal(live.doneAt, '')
+  assert.equal(live.summary, '')
+  assert.deepEqual(live.delivery, { ok: true, via: 'subagent-direct' })
+  const done = norm.slot.pendingAcks['m-abc-0002']
+  assert.equal(done.state, 'done')
+  assert.equal(done.ackedAt, '2026-12-02 10:02:00')
+  assert.equal(done.summary, '摘要')
+  const bad = norm.slot.pendingAcks['m-bad-2']
+  assert.equal(bad.state, 'sent', '未知 state 归一成 sent(不崩)')
+  assert.deepEqual(bad.delivery, { ok: false, via: '' })
+  assert.equal(norm.slot.pendingAcks['m-bad-1'], undefined, '非对象条目丢弃')
+  assert.ok(norm.fixups.some((f) => String(f).indexOf('pendingAcks') !== -1))
+})
+
+test('D-10 pendingAcks 上限 200:按 sentAt 最旧淘汰并累计 pendingAcksDropped,重复归一幂等', () => {
+  const acks = {}
+  for (let i = 0; i < 205; i += 1) {
+    const hh = String(10 + Math.floor(i / 60)).padStart(2, '0')
+    const mm = String(i % 60).padStart(2, '0')
+    acks[`m-t-${String(i).padStart(4, '0')}`] = {
+      from: 'pm', to: 'arch', expectsAck: true, state: 'sent',
+      sentAt: `2026-12-02 ${hh}:${mm}:00`, ackedAt: '', doneAt: '',
+      delivery: { ok: true, via: 'subagent-direct' }, summary: `s${i}`,
+    }
+  }
+  const first = normalizeSlot({ project: 'R', pendingAcks: acks })
+  assert.equal(Object.keys(first.slot.pendingAcks).length, 200)
+  assert.equal(first.slot.pendingAcksDropped, 5, '淘汰数必须累计可见')
+  // 淘汰的正是 sentAt 最旧的 5 条
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(first.slot.pendingAcks[`m-t-${String(i).padStart(4, '0')}`], undefined, `最旧第 ${i} 条应被淘汰`)
+  }
+  assert.ok(first.slot.pendingAcks['m-t-0204'], '最新一条必须保留')
+  assert.ok(first.fixups.some((f) => /pendingAcks/.test(String(f))))
+  // 幂等:再归一一次不再淘汰、不再加计数
+  const again = normalizeSlot(first.slot)
+  assert.equal(Object.keys(again.slot.pendingAcks).length, 200)
+  assert.equal(again.slot.pendingAcksDropped, 5)
+})
+
+test('D-10 pendingAcks 落盘/重载保真(旧 state 没有该字段也能正常加载)', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A')
+  A.load()
+  A.state.boot = 'A'
+  const slot = A.slotOf('r:/p', 'standard')
+  slot.pendingAcks['m-rt-0001'] = {
+    from: 'pm', to: 'arch', expectsAck: true, state: 'sent',
+    sentAt: '2026-12-02 10:00:00', ackedAt: '', doneAt: '',
+    delivery: { ok: true, via: 'subagent-direct' }, summary: '摘要',
+  }
+  assert.equal(A.save(), true)
+
+  const B = make(dir, 'B')
+  B.load()
+  const got = B.state.projects['r:/p'].pendingAcks['m-rt-0001']
+  assert.ok(got, '重载后 pendingAcks 不能丢')
+  assert.equal(got.from, 'pm')
+  assert.equal(got.to, 'arch')
+  assert.equal(got.expectsAck, true)
+  assert.equal(got.state, 'sent')
+  assert.equal(got.summary, '摘要')
+  assert.deepEqual(got.delivery, { ok: true, via: 'subagent-direct' })
+
+  // 旧 state 文件(槽里没有 pendingAcks)照样加载成 {} —— 不需要迁移脚本
+  const C = make(dir, 'C')
+  C.load()
+  const raw = readDisk(dir)
+  delete raw.projects['r:/p'].pendingAcks
+  fs.writeFileSync(stateFile(dir), JSON.stringify(raw, null, 1))
+  const D = make(dir, 'D')
+  const res = D.load()
+  assert.equal(res.ok, true, `旧 state 必须能加载:${JSON.stringify(res)}`)
+  assert.deepEqual(D.state.projects['r:/p'].pendingAcks, {})
+})
+

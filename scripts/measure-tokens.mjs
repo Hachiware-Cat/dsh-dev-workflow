@@ -15,7 +15,7 @@
  *   · 回执样本 = 用真实 render 函数渲染一份典型回执(status/load/ledger 回落)的字节。
  *
  * 阈值(任一不满足 exit 1):
- *   · 工具定义(active) ≤ 6.5 KB
+ *   · 工具定义(active) ≤ 7.25 KB(0.2.0 起:新增 ack/依赖/切档参数;总量仍因删旧名而下降)
  *   · 技能目录 ≤ 5.6 KB
  *   · 每子会话固定脚手架 ≤ 3.8k token(chars/3.5)
  *
@@ -41,7 +41,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
 const LEGACY_ALIAS_RE = /^workflow_state_(status|load|save|use|approve)$/
 const LIMITS = {
-  toolsActiveBytes: 6.5 * 1024,
+  toolsActiveBytes: 7.25 * 1024,
   skillsCatalogBytes: 5.6 * 1024,
   scaffoldTokens: 3800,
   charsPerToken: 3.5,

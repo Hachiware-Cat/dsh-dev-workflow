@@ -25,7 +25,7 @@ import {
 
 test('isReadonlyToolAllowed:白名单内才放行,例外必须显式列出', () => {
   assert.equal(isReadonlyToolAllowed('read'), true)
-  assert.equal(isReadonlyToolAllowed('workflow_state_load'), true)
+  assert.equal(isReadonlyToolAllowed('workflow_state'), true)
   assert.equal(isReadonlyToolAllowed('write'), false)
   assert.equal(isReadonlyToolAllowed('schedule_create'), false)
   assert.equal(isReadonlyToolAllowed('future_host_tool_not_inventoried'), false)

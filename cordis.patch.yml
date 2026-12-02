@@ -13,7 +13,7 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               suffix: >-
-                本会话运行在 dsh-dev-workflow 预设下：标准模式能力 + 本插件 4 个工具面（relay / relay_spawn / workflow_state / api_contract；旧名 workflow_state_* 为 deprecated 别名）与随包技能；。
+                本会话运行在 dsh-dev-workflow 预设下：标准模式能力 + 本插件 4 个工具面（relay / relay_spawn / workflow_state / api_contract）与随包技能；。
 
                 开工的标准动作是 relay action=kickoff goal="<一句话需求>"（默认只派协调者；要一次派齐传 roles=["all"]）。只有要固定 stateName= / profile=、写 off 或 approval=skip 时才需要 docs/workflow/.active。
 

@@ -200,7 +200,10 @@ test('P1-11 独立:accumulateCounters 按真实投递结果累加 lifetime/activ
   assert.equal(res.changed, true)
 
   const l2 = {}
-  assert.equal(accumulateCounters(l2, {}, 'workflow_state_save', { isError: false, value: {} }).saved, true)
+  assert.equal(accumulateCounters(l2, {}, 'workflow_state', { isError: false, value: { op: 'save' } }).saved, true)
+  assert.equal(l2.stateSaves, 1)
+  // 0.2.0:只有 save action 才算状态落盘;status/load 等不得污染计数
+  assert.equal(accumulateCounters(l2, {}, 'workflow_state', { isError: false, value: { op: 'status' } }).saved, false)
   assert.equal(l2.stateSaves, 1)
   // relay_spawn:只有 status=spawned 才记 spawns
   const l3 = {}

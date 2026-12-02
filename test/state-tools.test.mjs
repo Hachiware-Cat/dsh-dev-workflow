@@ -20,6 +20,14 @@ const REQ_REL = 'docs/workflow/项目经理.md'
 /** 假工作区根:工具内部会过 canonicalRoot,断言里也用同一个值,避免依赖当前盘符。 */
 const ROOT = canonicalRoot('/proj')
 
+/**
+ * 0.2.0 起五个旧名分工具已删除:测试只经唯一入口 `workflow_state(action=...)` 调用。
+ * `call(tools, 'save', args, exec)` ≡ `tools.workflowStateTool.execute({action:'save', ...args}, exec)`。
+ */
+function call(tools, action, args, exec) {
+  return tools.workflowStateTool.execute(Object.assign({}, args || {}, { action }), exec)
+}
+
 /** 建一套最小 rt(只覆盖 state-tools 会碰的依赖面)。 */
 function makeRt(opts = {}) {
   const files = Object.assign({}, opts.files || {})
@@ -75,7 +83,7 @@ function makeRt(opts = {}) {
     save: () => (opts.saveResult === undefined ? true : opts.saveResult),
     bumpStat: () => {},
     activity: {},
-    roles: { roleSlotOfAgent: () => null },
+    roles: { roleSlotOfAgent: () => null, callerReadonly: () => ({ readonly: false, role: '' }) },
     parentOf: () => null,
     askUserEvidence: () => ({ seen: false, match: '' }),
     presetAutoPayload: () => ({ view: '' }),
@@ -124,12 +132,12 @@ test('B-02: activeSuggestion 遇到 off 保留 off,绝不静默改成 active', (
   assert.equal(/^off$/m.test(forced), false)
 })
 
-test('workflow_state_use:重写 .active 时保留既有其它行', async () => {
+test('workflow_state action=use:重写 .active 时保留既有其它行', async () => {
   const { rt } = makeRt({
     files: { [ACTIVE_REL]: '# 注释行\nprofile=mini\napproval=skip\nunknown=1\nstateName=old\n' },
   })
-  const { useTool } = createStateTools({ rt })
-  const res = await useTool.execute({ root: '/proj', stateName: 'newflow' }, {})
+  const tools = createStateTools({ rt })
+  const res = await call(tools, 'use', { root: '/proj', stateName: 'newflow' }, {})
   const body = String(res.documentText).split('\n').filter((l) => !/^-----(BEGIN|END)/.test(l)).join('\n')
   assert.equal(res.writeTo, ACTIVE_REL)
   assert.match(body, /^# 注释行$/m)
@@ -143,8 +151,8 @@ test('workflow_state_use:重写 .active 时保留既有其它行', async () => {
 
 test('requirementApproval:{} 视为无效参数,不登记', async () => {
   const { rt, store, slot } = makeRt({ files: { [REQ_REL]: '需求:登录\n' } })
-  const { saveTool } = createStateTools({ rt })
-  const res = await saveTool.execute({ root: '/proj', requirementApproval: {} }, {})
+  const tools = createStateTools({ rt })
+  const res = await call(tools, 'save', { root: '/proj', requirementApproval: {} }, {})
   assert.equal(res.requirementApproval.ok, false)
   assert.equal(res.requirementApproval.reason, 'invalid_param')
   assert.equal(slot.requirement, null)
@@ -154,13 +162,13 @@ test('requirementApproval:{} 视为无效参数,不登记', async () => {
 test('requirementApproval:正常登记带 docPath;空需求文档被拒', async () => {
   const ok = makeRt({ files: { [REQ_REL]: '需求:登录\n' } })
   const okTools = createStateTools({ rt: ok.rt })
-  const res = await okTools.saveTool.execute({ root: '/proj', requirementApproval: { by: 'user', note: '用户确认' } }, {})
+  const res = await call(okTools, 'save', { root: '/proj', requirementApproval: { by: 'user', note: '用户确认' } }, {})
   assert.equal(res.requirementApproval.ok, true)
   assert.equal(res.requirementApproval.docPath, REQ_REL)
 
   const empty = makeRt({ files: { [REQ_REL]: '' } })
   const emptyTools = createStateTools({ rt: empty.rt })
-  const res2 = await emptyTools.saveTool.execute({ root: '/proj', requirementApproval: { by: 'user' } }, {})
+  const res2 = await call(emptyTools, 'save', { root: '/proj', requirementApproval: { by: 'user' } }, {})
   assert.equal(res2.requirementApproval.ok, false)
   assert.equal(res2.requirementApproval.reason, 'doc_empty')
 })
@@ -168,7 +176,7 @@ test('requirementApproval:正常登记带 docPath;空需求文档被拒', async 
 test('save 失败回执:明说未持久化,render 也可见', async () => {
   const { rt } = makeRt({ files: { [REQ_REL]: '需求:登录\n' }, saveResult: false, storeError: '获取状态锁失败' })
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', role: 'pm', nextStep: '继续', requirementApproval: { by: 'user' } }, {})
+  const res = await call(tools, 'save', { root: '/proj', role: 'pm', nextStep: '继续', requirementApproval: { by: 'user' } }, {})
   assert.equal(res.storePersist, 'failed')
   assert.match(String(res.note), /未持久化/)
   assert.equal(res.requirementApproval.ok, true)
@@ -183,7 +191,7 @@ test('status:progress 走 LIMITS 截断,gate 保留真实来源', async () => {
   const doc = `# 流程状态\n\n## 当前进度\n${longProgress}\n\n## 待办\n- [ ] x\n`
   const { rt } = makeRt({ files: { [STATE_REL]: doc } })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(res.status, 'active')
   assert.equal(res.gate, 'state-doc')
   assert.equal(res.gateSource, 'state-doc')
@@ -204,13 +212,13 @@ test('status:记住的开工记忆 → gate=remembered;load 同样带 gateSource
   store.state.activeProjects[ROOT] = { at: '2026-01-01 00:00:00', reason: 'kickoff' }
   store.state.projects[ROOT] = slot
   const tools = createStateTools({ rt })
-  const st = await tools.statusTool.execute({ root: '/proj' }, {})
+  const st = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(st.gate, 'remembered')
   assert.equal(st.hasState, false)
 
   const { rt: rt2 } = makeRt({ files: { [STATE_REL]: baseStateDoc } })
   const tools2 = createStateTools({ rt: rt2 })
-  const ld = await tools2.loadTool.execute({ root: '/proj' }, {})
+  const ld = await call(tools2, 'load', { root: '/proj' }, {})
   assert.equal(ld.status, 'loaded')
   assert.equal(ld.gate, 'state-doc')
   assert.equal(ld.gateSource, 'state-doc')
@@ -220,11 +228,11 @@ test('status:记住的开工记忆 → gate=remembered;load 同样带 gateSource
 test('status:.active 读取失败 → inactive/unreadable 且如实标注', async () => {
   const { rt } = makeRt({ errors: { [ACTIVE_REL]: 'EACCES: permission denied' } })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(res.status, 'inactive')
   assert.equal(res.gate, 'unreadable')
   assert.match(String(res.note), /读取失败/)
-  const sv = await tools.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  const sv = await call(tools, 'save', { root: '/proj', role: 'pm' }, {})
   assert.equal(sv.status, 'inactive')
   assert.equal(sv.gate, 'unreadable')
 })
@@ -235,7 +243,7 @@ test('需求文档读取失败:status 文案单列"读不出",不再假装未登
     errors: { [REQ_REL]: 'EACCES: permission denied' },
   })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.match(String(res.requirementView), /读不出/)
   assert.match(String(res.requirementView), /EACCES|读取失败/)
 })
@@ -247,7 +255,7 @@ test('load:requirement 小节对 doc_unreadable 带裁定说明', async () => {
     errors: { [REQ_REL]: 'EACCES: permission denied' },
   })
   const tools = createStateTools({ rt })
-  const res = await tools.loadTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'load', { root: '/proj' }, {})
   assert.equal(res.status, 'loaded')
   assert.match(String(res.requirementView), /读不出/)
   assert.match(String(res.requirement), /读取失败/)
@@ -257,9 +265,9 @@ test('load:requirement 小节对 doc_unreadable 带裁定说明', async () => {
 test('save:自动激活要如实回报(autoActivated + reverseActivated)', async () => {
   const { rt, store } = makeRt({})
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', role: 'pm', nextStep: 'x' }, {})
+  const res = await call(tools, 'save', { root: '/proj', role: 'pm', nextStep: 'x' }, {})
   assert.equal(res.autoActivated, true)
-  assert.deepEqual(store.state.activeProjects[ROOT] && store.state.activeProjects[ROOT].reason, 'workflow_state_save')
+  assert.deepEqual(store.state.activeProjects[ROOT] && store.state.activeProjects[ROOT].reason, 'workflow_state:save')
   assert.equal(res.reverseActivated, 'relay action=deactivate')
 })
 
@@ -268,7 +276,7 @@ test('save:自动激活要如实回报(autoActivated + reverseActivated)', async
 test('D1: status 回执带 gateWarn,render 出 ⚠️ .active 告警;拼错 off 仍是文件激活', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'offf\n', [STATE_REL]: baseStateDoc } })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(res.status, 'active')
   assert.equal(res.gate, 'file', '拼错 off 不得静默关停项目(行为不变)')
   assert.ok(Array.isArray(res.gateWarn))
@@ -284,7 +292,7 @@ test('D1: status 回执带 gateWarn,render 出 ⚠️ .active 告警;拼错 off 
 test('D1: 正常 .active → gateWarn 为空数组,render 不出现告警行', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\nprofile=mini\n', [STATE_REL]: baseStateDoc } })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.deepEqual(res.gateWarn, [])
   assert.equal(/\.active 告警/.test(tools.renderState(res)[0].text), false)
 })
@@ -292,7 +300,7 @@ test('D1: 正常 .active → gateWarn 为空数组,render 不出现告警行', a
 test('D1: 未激活项目也带 gateWarn(空数组),回执形状稳定', async () => {
   const { rt } = makeRt({})
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(res.status, 'inactive')
   assert.deepEqual(res.gateWarn, [])
 })
@@ -304,7 +312,7 @@ test('M1: save 成功写盘后才把摘要记进项目槽(写失败不记 ——
   let writtenText = ''
   rt.writeWorkspace = async (root, rel, text) => { writtenText = text; return { ok: true, bytes: Buffer.byteLength(text) } }
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', role: 'arch', nextStep: '④ 质检员' }, {})
+  const res = await call(tools, 'save', { root: '/proj', role: 'arch', nextStep: '④ 质检员' }, {})
   assert.equal(res.status, 'written')
   assert.doesNotMatch(writtenText, /BEGIN 流程状态/)
   assert.equal(res.documentSha256, sha256Hex(writtenText))
@@ -319,7 +327,7 @@ test('M1: save 成功写盘后才把摘要记进项目槽(写失败不记 ——
   // 同一个槽上的写失败不得覆盖已经记录的成功摘要
   const before = JSON.stringify(slot.lastSaveDigest)
   rt.writeWorkspace = async () => ({ ok: false, code: 'EPERM', reason: 'denied' })
-  const failed = await tools.saveTool.execute({ root: '/proj', role: 'be' }, {})
+  const failed = await call(tools, 'save', { root: '/proj', role: 'be' }, {})
   assert.equal(failed.written, false)
   assert.equal(JSON.stringify(slot.lastSaveDigest), before)
 })
@@ -329,12 +337,12 @@ test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺
   let savedText = ''
   rt.writeWorkspace = async (root, rel, text) => { savedText = text; return { ok: true, bytes: Buffer.byteLength(text) } }
   const tools = createStateTools({ rt })
-  const save = await tools.saveTool.execute({ root: '/proj', role: 'arch' }, {})
+  const save = await call(tools, 'save', { root: '/proj', role: 'arch' }, {})
   assert.equal(save.written, true)
 
   // ① 插件写盘成功且磁盘内容就是它写的那份 → 一致
   files[STATE_REL] = savedText
-  const st = await tools.statusTool.execute({ root: '/proj' }, {})
+  const st = await call(tools, 'status', { root: '/proj' }, {})
   const pc = st.persistCheck
   assert.equal(pc.match, true)
   assert.equal(pc.expected, save.documentSha256)
@@ -345,7 +353,7 @@ test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺
 
   // ② 文件被追加 → 漂移
   files[STATE_REL] = `${savedText}\n<!-- drift -->\n`
-  const st2 = await tools.statusTool.execute({ root: '/proj' }, {})
+  const st2 = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(st2.persistCheck.match, false)
   assert.equal(st2.persistCheck.expected, save.documentSha256)
   assert.notEqual(st2.persistCheck.actual, save.documentSha256)
@@ -354,7 +362,7 @@ test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺
 
   // ③ 文件缺失(未落盘/被删) → 也不冒充一致
   delete files[STATE_REL]
-  const st3 = await tools.statusTool.execute({ root: '/proj' }, {})
+  const st3 = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(st3.persistCheck.match, false)
   assert.equal(st3.persistCheck.actual, '')
   assert.match(String(st3.persistCheck.reason), /不存在/)
@@ -366,13 +374,13 @@ test('M1: status 对账只读 —— 不触发 save()(F-16b 不被破坏)', asyn
   let savedText = ''
   rt.writeWorkspace = async (root, rel, text) => { savedText = text; return { ok: true } }
   const tools = createStateTools({ rt })
-  const save = await tools.saveTool.execute({ root: '/proj', role: 'arch' }, {})
+  const save = await call(tools, 'save', { root: '/proj', role: 'arch' }, {})
   files[STATE_REL] = savedText
   let saves = 0
   rt.save = () => { saves += 1; return true }
-  await tools.statusTool.execute({ root: '/proj' }, {})
+  await call(tools, 'status', { root: '/proj' }, {})
   files[STATE_REL] = `${savedText}\ndrift\n`
-  await tools.statusTool.execute({ root: '/proj' }, {})
+  await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(saves, 0, 'status 对账是只读的,不得写盘')
 })
 
@@ -381,7 +389,7 @@ test('M1: 跨重载(save → 新实例 normalizeSlot 重载槽)→ status 仍能
   let savedText = ''
   first.rt.writeWorkspace = async (root, rel, text) => { savedText = text; return { ok: true } }
   const tools1 = createStateTools({ rt: first.rt })
-  const save = await tools1.saveTool.execute({ root: '/proj', role: 'arch', nextStep: 'x' }, {})
+  const save = await call(tools1, 'save', { root: '/proj', role: 'arch', nextStep: 'x' }, {})
   first.files[STATE_REL] = savedText
 
   // 模拟落盘后重启:槽从 state.json 还原并过 normalizeSlot
@@ -396,7 +404,7 @@ test('M1: 跨重载(save → 新实例 normalizeSlot 重载槽)→ status 仍能
     activeProjects: { [ROOT]: { at: '2026-01-01 00:00:00', reason: 'kickoff' } },
   })
   const tools2 = createStateTools({ rt: second.rt })
-  const st = await tools2.statusTool.execute({ root: '/proj' }, {})
+  const st = await call(tools2, 'status', { root: '/proj' }, {})
   assert.equal(st.gate, 'remembered')
   assert.equal(st.persistCheck.match, true)
   assert.equal(st.persistCheck.expected, save.documentSha256)
@@ -406,7 +414,7 @@ test('M1: 跨重载(save → 新实例 normalizeSlot 重载槽)→ status 仍能
 test('M1: 没有落盘记录时不冒充结论(match=null + reason)', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
   const tools = createStateTools({ rt })
-  const st = await tools.statusTool.execute({ root: '/proj' }, {})
+  const st = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(st.persistCheck.match, null)
   assert.equal(st.persistCheck.expected, '')
   assert.match(String(st.persistCheck.reason), /没有.*落盘记录/)
@@ -418,7 +426,7 @@ test('save: writer 成功 → 短回执(written),不再回全文/落盘指引', 
   const written = []
   rt.writeWorkspace = async (root, rel, text) => { written.push({ root, rel, text }); return { ok: true, bytes: Buffer.byteLength(text) } }
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', role: 'arch' }, {})
+  const res = await call(tools, 'save', { root: '/proj', role: 'arch' }, {})
   assert.equal(res.written, true)
   assert.equal(res.status, 'written')
   assert.equal(res.documentText, undefined)
@@ -434,7 +442,7 @@ test('use: writer 成功 → 写 .active 正文(不带 BEGIN/END 标记)', async
   const written = []
   rt.writeWorkspace = async (root, rel, text) => { written.push({ rel, text }); return { ok: true, bytes: text.length } }
   const tools = createStateTools({ rt })
-  const res = await tools.useTool.execute({ root: '/proj', stateName: '需求A' }, {})
+  const res = await call(tools, 'use', { root: '/proj', stateName: '需求A' }, {})
   assert.equal(res.written, true)
   assert.equal(written[0].rel, ACTIVE_REL)
   assert.match(written[0].text, /stateName=需求A/)
@@ -445,10 +453,10 @@ test('use: writer 成功 → 写 .active 正文(不带 BEGIN/END 标记)', async
 test('save 两次:正文不带 BEGIN/END,不会把标记套两层', async () => {
   const { rt, files } = makeRt({})
   const tools = createStateTools({ rt })
-  const first = await tools.saveTool.execute({ root: '/proj', role: 'arch' }, {})
+  const first = await call(tools, 'save', { root: '/proj', role: 'arch' }, {})
   assert.doesNotMatch(String(first.documentText), /BEGIN 流程状态/)
   files[STATE_REL] = first.documentText
-  const second = await tools.saveTool.execute({ root: '/proj', role: 'be', nextStep: 'qa' }, {})
+  const second = await call(tools, 'save', { root: '/proj', role: 'be', nextStep: 'qa' }, {})
   assert.doesNotMatch(String(second.documentText), /BEGIN 流程状态/)
   assert.match(String(second.documentText), /已完成:③ 后端开发/)
   assert.equal((String(second.documentText).match(/已完成:/g) || []).length >= 1, true)
@@ -458,7 +466,7 @@ test('save:台账 md 未导出时,回执同时给出"行已持久化"与导出�
   const { rt, slot } = makeRt({})
   slot.ledger.push({ ts: 'T', from: 'pm', to: 'arch', status: '✅ 已转发', note: '', summary: 'x' })
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'save', { root: '/proj' }, {})
   assert.equal(res.ledgerPending, 1)
   assert.equal(res.ledgerFileExists, false)
   assert.equal(res.ledgerTarget, 'docs/workflow/协作台账.md')
@@ -470,11 +478,11 @@ test('save:台账 md 未导出时,回执同时给出"行已持久化"与导出�
 test('save:默认模板待办未覆盖时提示 todos 是整段覆盖;传空数组可清空', async () => {
   const { rt } = makeRt({})
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'save', { root: '/proj' }, {})
   assert.equal(res.todoOpen, 1)
   assert.match(String(res.todoNote), /整段覆盖/)
   assert.match(tools.renderState(res)[0].text, /整段覆盖/)
-  const cleared = await tools.saveTool.execute({ root: '/proj', todos: [] }, {})
+  const cleared = await call(tools, 'save', { root: '/proj', todos: [] }, {})
   assert.equal(cleared.todoOpen, 0)
   assert.equal(cleared.todoNote, undefined)
 })
@@ -489,7 +497,7 @@ test('B-01: 状态文档读不出 → save 拒绝覆盖(不建默认模板、不
   const writes = []
   rt.writeWorkspace = async (root, rel, text) => { writes.push({ rel, text }); return { ok: true } }
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({
+  const res = await call(tools, 'save', {
     root: '/proj', role: 'pm', nextStep: 'x', requirementApproval: { by: 'user', note: '用户确认' },
   }, {})
   assert.equal(res.status, 'unreadable')
@@ -508,7 +516,7 @@ test('B-14: load 状态文档读不出 → status=unreadable(不冒充 absent)',
     errors: { [STATE_REL]: 'EACCES: permission denied' },
   })
   const tools = createStateTools({ rt })
-  const res = await tools.loadTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'load', { root: '/proj' }, {})
   assert.equal(res.status, 'unreadable')
   assert.match(String(res.note), /读不出|读取失败/)
   assert.equal(res.progress, undefined)
@@ -523,7 +531,7 @@ test('B-13: 需求文档被挪走 → 已登记小节保留机读 marker(登记�
   const written = []
   rt.writeWorkspace = async (root, rel, text) => { written.push({ rel, text }); return { ok: true } }
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  const res = await call(tools, 'save', { root: '/proj', role: 'pm' }, {})
   assert.equal(res.written, true)
   const text = written.find((w) => w.rel === STATE_REL).text
   assert.match(text, /req-approval/, '机读 marker 必须保留(否则换机/丢槽后无法自愈)')
@@ -537,7 +545,7 @@ test('B-26: save 回执 progress 按 LIMITS.sectionChars 截断', async () => {
   const { rt } = makeRt({ files: { [STATE_REL]: doc, [ACTIVE_REL]: 'active\n' } })
   rt.writeWorkspace = async () => ({ ok: true })
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'save', { root: '/proj' }, {})
   assert.equal(res.progressClipped, true)
   assert.equal([...res.progress].length, LIMITS.sectionChars)
   assert.equal(res.progressTotal, 2000)
@@ -551,13 +559,13 @@ test('B-02: `.active` off 时 use 拒绝(不写盘);force 才解除并红字说�
   const writes = []
   rt.writeWorkspace = async (root, rel, text) => { writes.push({ rel, text }); return { ok: true } }
   const tools = createStateTools({ rt })
-  const res = await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
+  const res = await call(tools, 'use', { root: '/proj', stateName: 'A' }, {})
   assert.equal(res.status, 'rejected_off')
   assert.equal(res.written, false)
   assert.equal(writes.length, 0)
   assert.match(String(res.note), /kickoff|force/)
 
-  const forced = await tools.useTool.execute({ root: '/proj', stateName: 'A', force: true }, {})
+  const forced = await call(tools, 'use', { root: '/proj', stateName: 'A', force: true }, {})
   assert.equal(forced.status, 'ok')
   assert.equal(forced.written, true)
   assert.match(String(forced.note), /已解除用户停工/)
@@ -580,12 +588,12 @@ test('B-02: force 只有主会话/协调者能用,普通角色子会话被拒', 
     return { rt, writes }
   }
   const be = asChild('be')
-  const denied = await createStateTools({ rt: be.rt }).useTool.execute({ root: '/proj', stateName: 'A', force: true }, {})
+  const denied = await call(createStateTools({ rt: be.rt }), 'use', { root: '/proj', stateName: 'A', force: true }, {})
   assert.equal(denied.status, 'rejected_force')
   assert.equal(be.writes.length, 0)
 
   const pm = asChild('pm')
-  const allowed = await createStateTools({ rt: pm.rt }).useTool.execute({ root: '/proj', stateName: 'A', force: true }, {})
+  const allowed = await call(createStateTools({ rt: pm.rt }), 'use', { root: '/proj', stateName: 'A', force: true }, {})
   assert.equal(allowed.status, 'ok')
   assert.equal(pm.writes.length, 1)
 })
@@ -594,7 +602,7 @@ test('B-30: use 成功文案写的是 active(不是 activate)', async () => {
   const { rt } = makeRt({})
   rt.writeWorkspace = async () => ({ ok: true })
   const tools = createStateTools({ rt })
-  const res = await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
+  const res = await call(tools, 'use', { root: '/proj', stateName: 'A' }, {})
   assert.match(String(res.note), /active \+ stateName/)
   assert.doesNotMatch(String(res.note), /activate/)
 })
@@ -611,7 +619,7 @@ test('B-24/A-06: status 回执带 profiles 健康,解析失败与非法字段可
     ids: ['standard'],
   })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   const text = tools.renderState(res)[0].text
   assert.match(text, /profiles\.json 解析失败/)
   assert.match(text, /relay\.limit=-1/)
@@ -623,10 +631,10 @@ test('B-22: use 写 .active 成功才让技能缓存失效', async () => {
   rt.invalidateSkills = () => { n += 1 }
   rt.writeWorkspace = async () => ({ ok: true })
   const tools = createStateTools({ rt })
-  await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
+  await call(tools, 'use', { root: '/proj', stateName: 'A' }, {})
   assert.equal(n, 1)
   rt.writeWorkspace = async () => ({ ok: false, code: 'EPERM', reason: 'denied' })
-  await tools.useTool.execute({ root: '/proj', stateName: 'B' }, {})
+  await call(tools, 'use', { root: '/proj', stateName: 'B' }, {})
   assert.equal(n, 1, '写失败没有改 .active,不应失效缓存')
 })
 
@@ -636,7 +644,7 @@ test('B-22: save 切 stateName 写 .active 成功 → 技能缓存失效', async
   rt.invalidateSkills = () => { n += 1 }
   rt.writeWorkspace = async (root, rel, text) => { files[rel] = text; return { ok: true } }
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', stateName: 'A' }, {})
+  const res = await call(tools, 'save', { root: '/proj', stateName: 'A' }, {})
   assert.equal(res.activeWritten, true)
   assert.equal(n, 1)
 })
@@ -653,7 +661,7 @@ test('D-7 approve:有证据登记成功;无证据默认 evidence_required,selfCe
   }
   const withEvidence = mk({ seen: true, match: 'cwd' })
   const tools = createStateTools({ rt: withEvidence.rt })
-  const ok = await tools.approveTool.execute({ root: '/proj', note: '用户确认' }, {})
+  const ok = await call(tools, 'approve', { root: '/proj', note: '用户确认' }, {})
   assert.equal(ok.status, 'approved')
   assert.match(String(ok.evidence), /ask_user_question/)
   assert.ok(withEvidence.slot.requirement && withEvidence.slot.requirement.digest)
@@ -661,10 +669,10 @@ test('D-7 approve:有证据登记成功;无证据默认 evidence_required,selfCe
 
   const noEvidence = mk({ seen: false, match: '' })
   const tools2 = createStateTools({ rt: noEvidence.rt })
-  const denied = await tools2.approveTool.execute({ root: '/proj' }, {})
+  const denied = await call(tools2, 'approve', { root: '/proj' }, {})
   assert.equal(denied.status, 'evidence_required')
   assert.equal(noEvidence.slot.requirement, null)
-  const selfCert = await tools2.approveTool.execute({ root: '/proj', selfCertified: true }, {})
+  const selfCert = await call(tools2, 'approve', { root: '/proj', selfCertified: true }, {})
   assert.equal(selfCert.status, 'approved')
   assert.equal(selfCert.selfCertified, true)
   assert.match(String(selfCert.note), /自证/)
@@ -675,14 +683,14 @@ test('D-7 approve:子会话被拒;track 档无证据也登记(红字)', async ()
   const child = makeRt({ files: { [REQ_REL]: '需求\n' } })
   child.rt.parentOf = () => 'parent'
   const tools = createStateTools({ rt: child.rt })
-  const rejected = await tools.approveTool.execute({ root: '/proj' }, { agent: { id: 'child' } })
+  const rejected = await call(tools, 'approve', { root: '/proj' }, { agent: { id: 'child' } })
   assert.equal(rejected.status, 'rejected')
   assert.equal(rejected.reason, 'delegated_caller')
 
   const track = makeRt({ files: { [REQ_REL]: '需求\n' } })
   track.rt.reqMode = () => ({ mode: 'track', raw: 'track', known: true })
   const tools2 = createStateTools({ rt: track.rt })
-  const ok = await tools2.approveTool.execute({ root: '/proj' }, {})
+  const ok = await call(tools2, 'approve', { root: '/proj' }, {})
   assert.equal(ok.status, 'approved')
   assert.equal(ok.trackMode, true)
   assert.match(String(ok.note), /track 档/)
@@ -693,15 +701,15 @@ test('F-04 phase:save 写机器可读 marker,status 读回 phase/phaseNext;非�
   const written = []
   rt.writeWorkspace = async (root, rel, text) => { files[rel] = text; written.push({ rel, text }); return { ok: true } }
   const tools = createStateTools({ rt })
-  const save = await tools.saveTool.execute({ root: '/proj', phase: 'arch' }, {})
+  const save = await call(tools, 'save', { root: '/proj', phase: 'arch' }, {})
   assert.equal(save.phase, 'arch')
   assert.match(String(files[STATE_REL]), /dsh-dev-workflow:phase/)
-  const st = await tools.statusTool.execute({ root: '/proj' }, {})
+  const st = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(st.phase, 'arch')
   assert.equal(st.phaseNext, 'be/fe')
   assert.match(tools.renderState(st)[0].text, /阶段:arch → 建议下一位 @be/)
 
-  const bad = await tools.saveTool.execute({ root: '/proj', phase: 'nope' }, {})
+  const bad = await call(tools, 'save', { root: '/proj', phase: 'nope' }, {})
   assert.equal(bad.phaseOk, false)
   assert.equal(bad.phase, 'arch', '非法 phase 不得覆盖旧 marker')
   assert.match(String(bad.phaseNote), /phase 只能是/)
@@ -714,7 +722,7 @@ test('E-03: save 传非法 stateName → 回执点名"已忽略",targetPath 是�
   const writes = []
   rt.writeWorkspace = async (root, rel, text) => { writes.push({ root, rel }); return { ok: true } }
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', stateName: '../evil/x', role: 'pm' }, {})
+  const res = await call(tools, 'save', { root: '/proj', stateName: '../evil/x', role: 'pm' }, {})
   assert.equal(res.stateNameRaw, '../evil/x')
   assert.equal(res.stateNameIgnored, '../evil/x')
   assert.equal(res.stateNameApplied, '')
@@ -733,7 +741,7 @@ test('E-03: save 传可替换的 stateName → 点名"已替换",targetPath=替�
   const { rt } = makeRt({})
   rt.writeWorkspace = async () => ({ ok: true })
   const tools = createStateTools({ rt })
-  const res = await tools.saveTool.execute({ root: '/proj', stateName: 'a?b', role: 'pm' }, {})
+  const res = await call(tools, 'save', { root: '/proj', stateName: 'a?b', role: 'pm' }, {})
   assert.equal(res.stateNameRaw, 'a?b')
   assert.equal(res.stateNameApplied, 'a-b')
   assert.equal(res.stateNameChanged, true)
@@ -747,7 +755,7 @@ test('E-03: .active 里的 stateName 非法 → status 回执点名且 targetPat
     files: { [ACTIVE_REL]: 'active\nstateName=../bad\n', [STATE_REL]: baseStateDoc },
   })
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(res.status, 'active')
   assert.equal(res.targetPath, STATE_REL)
   assert.equal(res.stateNameRaw, '../bad')
@@ -761,7 +769,7 @@ test('E-03: .active 里的 stateName 非法 → status 回执点名且 targetPat
 test('E-03: load 的非法 stateName 参数 → 回执带 Raw/Applied/Changed,读的是实际文件', async () => {
   const { rt } = makeRt({ files: { [STATE_REL]: baseStateDoc } })
   const tools = createStateTools({ rt })
-  const res = await tools.loadTool.execute({ root: '/proj', stateName: 'x/y' }, {})
+  const res = await call(tools, 'load', { root: '/proj', stateName: 'x/y' }, {})
   assert.equal(res.status, 'loaded')
   assert.equal(res.targetPath, STATE_REL)
   assert.equal(res.stateNameRaw, 'x/y')
@@ -774,35 +782,43 @@ test('WP-09: use 的 a..b 与 a.b 落在两个不同文件(不撞)', async () =>
   const { rt } = makeRt({})
   rt.writeWorkspace = async () => ({ ok: true })
   const tools = createStateTools({ rt })
-  const a = await tools.useTool.execute({ root: '/proj', stateName: 'a..b' }, {})
-  const b = await tools.useTool.execute({ root: '/proj', stateName: 'a.b' }, {})
+  const a = await call(tools, 'use', { root: '/proj', stateName: 'a..b' }, {})
+  const b = await call(tools, 'use', { root: '/proj', stateName: 'a.b' }, {})
   assert.equal(a.targetPath, 'docs/workflow/流程状态-a..b.md')
   assert.equal(b.targetPath, 'docs/workflow/流程状态-a.b.md')
   assert.notEqual(a.targetPath, b.targetPath)
   // save 复用同一落点
-  const s = await tools.saveTool.execute({ root: '/proj', stateName: 'a..b' }, {})
+  const s = await call(tools, 'save', { root: '/proj', stateName: 'a..b' }, {})
   assert.equal(s.targetPath, 'docs/workflow/流程状态-a..b.md')
   assert.equal(s.stateNameApplied, 'a..b')
 })
 
 // ── WP-16 工具面合并(D-5) ──────────────────────────────────────────────────
 
-test('WP-16: workflow_state 统一入口按 action 转发;旧名 thin wrapper 仍可用', async () => {
+test('WP-16/0.2.0: workflow_state 是唯一入口 —— action 转发正常,旧名工具彻底消失', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
   const tools = createStateTools({ rt })
   const viaUnified = await tools.workflowStateTool.execute({ action: 'load', root: '/proj' }, {})
-  const viaAlias = await tools.loadTool.execute({ root: '/proj' }, {})
   assert.equal(viaUnified.status, 'loaded')
-  assert.equal(viaUnified.progress, viaAlias.progress)
-  assert.ok(Array.isArray(tools.tools) && tools.tools.length === 6, '注册面 = 统一入口 + 5 个旧名别名')
-  assert.equal(tools.tools[0].name, 'workflow_state')
-  assert.deepEqual(tools.tools.slice(1).map((t) => t.name).sort(), [
-    'workflow_state_approve', 'workflow_state_load', 'workflow_state_save', 'workflow_state_status', 'workflow_state_use',
-  ])
-  // 旧名别名必须真的把参数转发到统一入口(不是只给个空壳)
-  const aliased = await tools.loadAlias.execute({ root: '/proj', stateName: 'A' }, {})
-  assert.equal(aliased.status, 'absent')
-  assert.equal(aliased.targetPath, 'docs/workflow/流程状态-A.md')
+  // 注册面只有一个名字:旧名不是"保留空壳",而是根本不存在
+  assert.deepEqual(tools.tools.map((t) => t.name), ['workflow_state'])
+  assert.equal(tools.tools.length, 1, '注册面 = 统一入口一个工具')
+  assert.equal(tools.workflowStateTool.name, 'workflow_state')
+  // 旧的 thin wrapper 导出已删除
+  for (const n of ['statusAlias', 'loadAlias', 'saveAlias', 'useAlias', 'approveAlias']) {
+    assert.equal(tools[n], undefined, `createStateTools 不得再返回 ${n}`)
+  }
+  // 内部实现只保留 execute,不再携带任何旧工具名/描述
+  for (const internal of [tools.statusTool, tools.loadTool, tools.saveTool, tools.useTool, tools.approveTool]) {
+    assert.equal(typeof internal.execute, 'function', '内部 action 实现仍可用')
+    assert.equal(internal.name, undefined, '内部实现不得再带旧工具名')
+    assert.equal(internal.description, undefined)
+    assert.equal(internal.parameters, undefined)
+  }
+  // action 参数真的被转发到对应实现(不是空壳)
+  const byAction = await tools.workflowStateTool.execute({ action: 'load', root: '/proj', stateName: 'A' }, {})
+  assert.equal(byAction.status, 'absent')
+  assert.equal(byAction.targetPath, 'docs/workflow/流程状态-A.md')
   const bad = await tools.workflowStateTool.execute({ action: 'nope', root: '/proj' }, {})
   assert.equal(bad.status, 'invalid_action')
   assert.deepEqual(bad.available, ['status', 'load', 'save', 'use', 'approve'])
@@ -832,13 +848,13 @@ test('WP-16: 只读角色可以走统一入口读状态,但 save/use/approve 在
 test('WP-17: load 默认只回小节,不再计算/返回 summary;full=true 才回全文摘要', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
   const tools = createStateTools({ rt })
-  const brief = await tools.loadTool.execute({ root: '/proj' }, {})
+  const brief = await call(tools, 'load', { root: '/proj' }, {})
   assert.equal(brief.status, 'loaded')
   assert.equal(brief.summary, undefined, '默认不返回 summary')
   assert.equal(brief.summaryElided, undefined)
   assert.match(String(brief.note), /full=true/)
   assert.doesNotMatch(tools.renderState(brief)[0].text, /状态文档.*全文摘要已包含/)
-  const full = await tools.loadTool.execute({ root: '/proj', full: true }, {})
+  const full = await call(tools, 'load', { root: '/proj', full: true }, {})
   assert.ok(typeof full.summary === 'string' && full.summary.length > 0)
   assert.equal(full.summaryTotal, [...baseStateDoc].length)
 })
@@ -850,7 +866,7 @@ test('WP-17: save 直写失败且正文超阈值 → 默认只回摘要+写盘�
   const tools = createStateTools({ rt })
   // 用 outputs 把渲染后的正文推到阈值以上(role/nextStep 会覆盖磁盘里的长进度,不能用它造长文)
   const args = { root: '/proj', role: 'pm', outputs: [longText] }
-  const res = await tools.saveTool.execute(args, {})
+  const res = await call(tools, 'save', args, {})
   assert.equal(res.written, false)
   assert.equal(res.ok, false)
   assert.equal(res.renderOnly, true)
@@ -859,7 +875,7 @@ test('WP-17: save 直写失败且正文超阈值 → 默认只回摘要+写盘�
   assert.ok(res.documentChars > 8000)
   assert.match(String(res.note), /full=true/)
   assert.doesNotMatch(tools.renderState(res)[0].text, /A{1000}/)
-  const full = await tools.saveTool.execute(Object.assign({}, args, { full: true }), {})
+  const full = await call(tools, 'save', Object.assign({}, args, { full: true }), {})
   assert.equal(full.documentTextOmitted, undefined)
   assert.ok(String(full.documentText).includes(longText))
 })
@@ -868,14 +884,14 @@ test('WP-17: save 成功直写 → ok=true;小正文回落仍回全文(兼容旧
   const { rt } = makeRt({})
   rt.writeWorkspace = async () => ({ ok: true })
   const tools = createStateTools({ rt })
-  const ok = await tools.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  const ok = await call(tools, 'save', { root: '/proj', role: 'pm' }, {})
   assert.equal(ok.ok, true)
   assert.equal(ok.renderOnly, undefined)
   assert.match(tools.renderState(ok)[0].text, /save written \| ok=true/)
 
   const { rt: rt2 } = makeRt({})
   const tools2 = createStateTools({ rt: rt2 })
-  const rendered = await tools2.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  const rendered = await call(tools2, 'save', { root: '/proj', role: 'pm' }, {})
   assert.equal(rendered.ok, false)
   assert.ok(String(rendered.documentText).length > 0, '小正文回落仍回 documentText')
 })
@@ -889,7 +905,7 @@ test('WP-18: 技能可见时 roleSkills 行后给"栈专属技能无法按项目
     apiSkillView: () => ({ text: 'skill api-architect=已注册' }),
   }
   const tools = createStateTools({ rt: visible.rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.match(String(res.roleSkillsHint), /11 份栈专属技能/)
   assert.match(String(res.roleSkillsHint), /cwd/)
   const text = tools.renderState(res)[0].text
@@ -903,11 +919,11 @@ test('WP-18: 技能可见时 roleSkills 行后给"栈专属技能无法按项目
     roleSkillsView: () => ({ text: '角色技能:隐藏(本 cwd 未激活)', count: 0 }),
     apiSkillView: () => ({ text: 'skill api-architect=已注册但隐藏' }),
   }
-  const hiddenRes = await createStateTools({ rt: hidden.rt }).statusTool.execute({ root: '/proj' }, {})
+  const hiddenRes = await call(createStateTools({ rt: hidden.rt }), 'status', { root: '/proj' }, {})
   assert.equal(hiddenRes.roleSkillsHint, undefined)
 })
 
-test('WP-19: workflow_state_status 带 health(store/profiles/team/skills),失败可渲染', async () => {
+test('WP-19: workflow_state action=status 带 health(store/profiles/team/skills),失败可渲染', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
   rt.store.health = { ok: false, blocked: true, error: 'ELOCK: 锁存', lastWriteBytes: 0 }
   rt.store.warnBytes = 1024
@@ -915,7 +931,7 @@ test('WP-19: workflow_state_status 带 health(store/profiles/team/skills),失败
   rt.teamBoard = { health: () => ({ enabled: true, lastError: 'TEAM_TASKS_UNAVAILABLE', listFailures: 2 }) }
   rt.skillsRegistered = () => false
   const tools = createStateTools({ rt })
-  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const res = await call(tools, 'status', { root: '/proj' }, {})
   assert.equal(res.health.store.ok, false)
   assert.equal(res.health.profiles.ok, false)
   assert.equal(res.health.team.error, 'TEAM_TASKS_UNAVAILABLE')
@@ -928,17 +944,18 @@ test('WP-19: workflow_state_status 带 health(store/profiles/team/skills),失败
   assert.match(text, /skills:/)
 })
 
-test('WP-19: 健康时渲染"健康检查:✓";status 描述不再自称"开工第一步"', async () => {
+test('WP-19/0.2.0: 健康时渲染"健康检查:✓";workflow_state 描述不再自称"开工第一步"/deprecated', async () => {
   const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
   rt.store.health = { ok: true, blocked: false, error: '', lastWriteBytes: 128 }
   rt.store.warnBytes = 1024 * 1024
   rt.skillsRegistered = () => true
   rt.teamBoard = { health: () => ({ enabled: false, lastError: '' }) }
   const tools = createStateTools({ rt })
-  assert.doesNotMatch(String(tools.statusTool.description), /开工第一步/)
-  assert.match(String(tools.statusTool.description), /relay action=kickoff/)
-  assert.match(String(tools.statusTool.description), /\[deprecated\]/)
-  const text = tools.renderState(await tools.statusTool.execute({ root: '/proj' }, {}))[0].text
+  const desc = String(tools.workflowStateTool.description)
+  assert.doesNotMatch(desc, /开工第一步/)
+  assert.match(desc, /relay action=kickoff/)
+  assert.doesNotMatch(desc, /deprecated|旧名/i, '唯一入口不得再自称 deprecated')
+  const text = tools.renderState(await call(tools, 'status', { root: '/proj' }, {}))[0].text
   assert.match(text, /健康检查:✓/)
 })
 
@@ -996,7 +1013,7 @@ test('WP-09: 旧 key 迁移后 status/load/save 落在同一份 canonical 文档
       save: () => true,
       bumpStat: () => {},
       activity: {},
-      roles: { roleSlotOfAgent: () => null },
+      roles: { roleSlotOfAgent: () => null, callerReadonly: () => ({ readonly: false, role: '' }) },
       parentOf: () => null,
       askUserEvidence: () => ({ seen: false, match: '' }),
       presetAutoPayload: () => ({ view: '' }),
@@ -1005,9 +1022,9 @@ test('WP-09: 旧 key 迁移后 status/load/save 落在同一份 canonical 文档
       writeWorkspace: async (root, rel, text) => { writes.push({ root, rel }); files[rel] = text; return { ok: true } },
     }
     const tools = createStateTools({ rt })
-    const status = await tools.statusTool.execute({ root: 'r:/Proj/' }, {})
-    const load = await tools.loadTool.execute({ root: 'R:\\Proj' }, {})
-    const save = await tools.saveTool.execute({ root: 'R:/Proj' }, {})
+    const status = await call(tools, 'status', { root: 'r:/Proj/' }, {})
+    const load = await call(tools, 'load', { root: 'R:\\Proj' }, {})
+    const save = await call(tools, 'save', { root: 'R:/Proj' }, {})
     assert.equal(status.gate, 'remembered')
     assert.equal(status.targetPath, STATE_REL)
     assert.equal(load.targetPath, STATE_REL)

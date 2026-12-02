@@ -2,10 +2,10 @@
 
 > 把「多个 AI 角色协作做一个软件项目」从**靠模型自觉转述**变成**由插件保证送达**。
 
-DSH（DeepSeek Harness）插件：**4 个模型工具面 + 5 个 deprecated 旧名（0.2.0 删）+ 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。旧名只是薄包装，现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`。
+DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.1.2**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.2.0**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -97,17 +97,29 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 工具面 | action / 关键参数 | 说明 |
 |---|---|---|
-| `relay` | `send` `kickoff` `status` `release` `cleanup` `arbitrate` `profile` `ledger` `providers` `presets` `deactivate` `archive` + **`help`** | **12 个 action**(业务 action)+ `help`,共 **13 个 action**;`help` 给 12 行示例且不解析项目状态 |
+| `relay` | `send` `ack` `kickoff` `status` `release` `cleanup` `arbitrate` `profile` `ledger` `providers` `presets` `deactivate` `archive` + **`help`** | **13 个 action**(业务 action)+ `help`,共 **14 个 action**;`help` 给 13 行示例且不解析项目状态 |
 | `relay_spawn` | 无 action；`role` / `prompt` / `profile` / `force` / `provider` / `model` / `reasoningEffort` / `writeScopes` | 在同一棵 subagent 树里派角色；仅协调者/主会话 |
 | `workflow_state` | `status` / `load` / `save` / `use` / `approve` | 项目面（门/阶段/待办/健康）；`save`/`use`/`approve` 是写类 |
 | `api_contract` | `guide` / `template` / `lint` / `checklist` / `status` | 契约设计/校验；`template` 直写且默认拒绝覆盖已有 spec |
-| ~~`workflow_state_status`~~ 等 5 个旧名 | `workflow_state_status` / `_load` / `_save` / `_use` / `_approve` | **deprecated thin wrapper**：参数同 `workflow_state(action=…)`，0.2.0 删除 |
+| ~~`workflow_state_status`~~ 等 5 个旧名 | —— | **0.2.0 已删除**；旧代码/文档里的旧名需改成 `workflow_state(action=…)` |
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
 
+## 0.2.0 变更（协作增强：ack / 任务依赖 / 切档清场）
+
+- **显式确认（M-03 / D-10）**：`relay action=send expectsAck=true` 生成 `msgId` 并在正文末附确认指引；目标用 `relay action=ack msgId=…` 确认、`state=done` 表示处理完；`status.pendingAcks` 显示未确认/已确认/已处理/投递失败。只有目标/协调者/主会话可 ack；旧状态无损加载（槽新增 `pendingAcks/pendingAcksDropped`，跨实例合并按 msgId 并集、状态取更后一档）。
+- **任务依赖 / 写作用域（M-04 / D-11）**：`relay_spawn` 新增 `blockedBy`、`enforce`；`writeScopes` 与同项目未完成任务重叠时**默认警告**，`enforce=true` 才硬拦（`blocked` / `write_scope_conflict`）。任务板建任务时写入 `blockedBy`。
+- **worktree 仅 spike（M-06 / D-12）**：见 [`docs/worktree-spike.md`](./docs/worktree-spike.md)；0.2.0 不落地工作区隔离。
+- **切档清场（M-09 / D-13）**：`relay action=profile` 在存在旧角色/等待/熔断桶时先回 `profile_switch_needs_confirm`；`confirm=true` 才解绑旧角色、释放等待、清熔断桶并 interrupt 旧会话（回执 `cleanup`）。
+- **角色存活（M-08）**：`relay status` 报悬空绑定 `staleBindings`；重新 `relay_spawn` 会自动重绑（回执 `reboundFrom`），不再要求先 `force`。
+
+## 0.1.2 变更（收尾：去重 / kickoffRoles / 技能文档 / 安装器 E2E / 路线校验）
+
+- `profile.kickoffRoles`（`'coordinator'` 默认 / `'all'` / 角色数组）；`relay ack` 与 `send expectsAck` 之外的版本/截断去重、技能文档校准、`check-roadmap`、安装器 `runInstall` 进程内 E2E。详见 `CHANGELOG.md`。
+
 ## 0.1.0 变更（产品化：工具面合并 / Token 预算 / 技能可见性 / 可观测性）
 
-- **4 个工具面 + 5 个 deprecated 旧名**：`workflow_state(action=status|load|save|use|approve)` 合并原五个状态工具；旧名保留薄包装（描述以 `[deprecated]` 开头），**0.2.0 删除**。`relay` 增加 `action=help`（12 个 action 各一行示例，`help` 自身不计），`from`/`to` 接受 `@role` 归一。
+- **4 个工具面 + 5 个 deprecated 旧名**：`workflow_state(action=status|load|save|use|approve)` 合并原五个状态工具；旧名保留薄包装（描述以 `[deprecated]` 开头），**0.2.0 删除**。`relay` 增加 `action=help`（13 个业务 action 各一行示例，`help` 自身不计），`from`/`to` 接受 `@role` 归一。
 - **`workflow_state_load` 默认只回小节**：不再同时回「小节 + 全文摘要」；要全文摘要传 `full=true`（回执 `summary`/`summaryElided`/`summaryTotal` 只在 full 下出现）。
 - **`save`/`ledger` 回落全文有了逃生阀**：直写失败且正文 > **8000 字符**时默认回摘要 + 写盘指令（台账另附最近 5 行预览）；确需全文传 `full=true`。两个工具共用同一阈值，避免口径漂移。
 - **`api_contract` 的 `guide`/`checklist` 默认 `brief=true`**：只回目录/关键段；`brief=false` 才回全文。`template` 仍插件直写，目标已存在默认拒绝、`force=true` 先备份。
@@ -163,15 +175,15 @@ relay action=archive                              # 保留历史、清等待/解
 - **技能**：24 份；激活/切档/显式 profile 派角色时主动让技能目录缓存失效，不再出现「已激活但目录还是旧空集」。
 - **安装验证**：`check-host-contract` 查预设行、包存在与 `subagent`/`agentTeams` 的 API 形状，但**不跑真实会话**——升级 DSH 后仍必须做真实冒烟（`providers` + `relay_spawn role=pm`）。
 
-## 工具面（4 个 + 5 个 deprecated 旧名）
+## 工具面（4 个）
 
 | 工具面 | 作用 |
 |---|---|
-| `relay` | 互呼编排：**12 个业务 action + `help`**（工具枚举共 13 个 action）。含 `kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup`。`from`/`to` 接受 `@role` 归一；`to=lead` 是主会话；`from` 与调用者身份不符回 `from_spoofed`；`action=help` 不解析项目状态 |
+| `relay` | 互呼编排：**13 个业务 action + `help`**（工具枚举共 14 个 action）。含 `ack`（确认/处理完成）、`kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup`。`from`/`to` 接受 `@role` 归一；`to=lead` 是主会话；`from` 与调用者身份不符回 `from_spoofed`；`action=help` 不解析项目状态 |
 | `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force` 仅协调者/主会话；`profile=` **默认单次不落盘**（要固定传 `setProfile=true`）；归档项目回 `status:'archived'` |
 | `workflow_state(action=status\|load\|save\|use\|approve)` | 状态文档的**唯一入口**。`status` 是项目面（门/阶段/待办/健康检查）；`load` 读回小节（默认**只回小节**，`full=true` 才回全文摘要）；`save` 渲染并**插件直写**（回执带 `documentSha256`/`bytes`，`phase=` 写机器可读阶段）；`use` 切多流程并直写 `.active`；`approve` 独立审批（仅主会话 + `ask_user_question` 证据，或 `selfCertified=true` 红字） |
 | `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`guide`/`checklist` 默认 **`brief=true`**（目录/关键段），`brief=false` 回全文；`template` 由插件直写但**目标已存在默认拒绝**（`force=true` 先备份到 `docs/api/.backup/` 再覆盖；只读角色不代写） |
-| ~~`workflow_state_status` / `_load` / `_save` / `_use` / `_approve`~~ | **deprecated thin wrapper**：参数与 `workflow_state(action=…)` 相同；描述以 `[deprecated] 用 workflow_state(action=…)` 开头，**0.2.0 删除** |
+| ~~`workflow_state_status` / `_load` / `_save` / `_use` / `_approve`~~ | **0.2.0 已删除**：统一用 `workflow_state(action=status|load|save|use|approve)` |
 
 补充口径：
 
@@ -203,14 +215,14 @@ relay action=archive                              # 保留历史、清等待/解
 
 ## Token 预算（实测，`node scripts/measure-tokens.mjs`）
 
-口径：工具定义对模型可见的 `{name,description,parameters}` JSON UTF-8 字节；技能目录 = 24 份 `SKILL.md` frontmatter description 之和；脚手架 = active 工具定义 + 技能目录 + 最重角色（persona + ENV + TEAM）字符数，按 `chars/3.5` 估 token。旧名 wrapper 不计入产品阈值（0.2.0 删除）。
+口径：工具定义对模型可见的 `{name,description,parameters}` JSON UTF-8 字节；技能目录 = 24 份 `SKILL.md` frontmatter description 之和；脚手架 = active 工具定义 + 技能目录 + 最重角色（persona + ENV + TEAM）字符数，按 `chars/3.5` 估 token。0.2.0 起旧名 wrapper 已删除，**只算 4 个工具面**。
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
 | 工具定义（4 个工具面 active） | **6500 B**（≈1.8k token） | ≤ 6.5 KB（6656 B） |
 | 技能目录（24 份） | **5394 B** | ≤ 5.6 KB（5734 B） |
 | 每子会话固定脚手架（最重角色 = `be`） | **2848 token** | ≤ 3.8k token |
-| 旧名 wrapper（5 个，不计阈值） | 2279 B | 0.2.0 删 |
+| ~~旧名 wrapper（5 个）~~ | ~~2279 B~~ → **0 B** | 0.2.0 已删除 |
 | 回执样本：`status` / `load` | 784 B / 653 B | — |
 | 回执样本：台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |
 
@@ -233,7 +245,7 @@ relay action=archive                              # 保留历史、清等待/解
 
 ## 谁装得上：预设即加载点
 
-本插件**没有总开关，也没有宿主平面常驻行**：唯一组合行在包根 `cordis.patch.yml` 声明的预设里（`config.plugins` 最后一行 → `lib/feature.js`）。只有装了插件的 profile 列得出该预设（DSH 0.1.7 起 preset 声明式）；只有**选中该预设**的会话才装得上 4 个工具面（+5 个 deprecated 旧名）与 24 份技能；不用时新建会话选别的预设即可，插件包与运行态都留在磁盘上。
+本插件**没有总开关，也没有宿主平面常驻行**：唯一组合行在包根 `cordis.patch.yml` 声明的预设里（`config.plugins` 最后一行 → `lib/feature.js`）。只有装了插件的 profile 列得出该预设（DSH 0.1.7 起 preset 声明式）；只有**选中该预设**的会话才装得上 4 个工具面与 24 份技能；不用时新建会话选别的预设即可，插件包与运行态都留在磁盘上。
 
 **行列表是快照，不是引用。** `config.plugins` = 宿主当前「标准模式」预设的行列表 + 末行 `dsh-dev-workflow`（只允许 `persona` 段落与末行不同）。DSH 升级会改标准预设，所以升级后要重新对一遍：
 
@@ -259,7 +271,7 @@ node scripts/preflight.mjs                           # 发布前一条命令：�
 
 ## English summary
 
-`dsh-dev-workflow` is a DeepSeek Harness (DSH) plugin that makes multi-agent software work *delivered by the plugin* instead of relayed by the model. Main session is the root of one subagent tree (`lead`); roles (`pm`, `arch`, `be`, `fe`, `qa`) are child sessions spawned with `subagents.startActivation`, and messages go direct via `subagents.sendMessage` with a single scheduler-proxy fallback. Waiting edges, circuit-breaker windows, arbitration queue, ledger and activation memory are persisted. The current surface is **4 tool faces** (`relay`, `relay_spawn`, `workflow_state`, `api_contract`) plus **5 deprecated aliases** (`workflow_state_status/load/save/use/approve`, removed in 0.2.0). Docs are Chinese-first; this is a summary, not a full translation.
+`dsh-dev-workflow` is a DeepSeek Harness (DSH) plugin that makes multi-agent software work *delivered by the plugin* instead of relayed by the model. Main session is the root of one subagent tree (`lead`); roles (`pm`, `arch`, `be`, `fe`, `qa`) are child sessions spawned with `subagents.startActivation`, and messages go direct via `subagents.sendMessage` with a single scheduler-proxy fallback. Waiting edges, circuit-breaker windows, arbitration queue, ledger and activation memory are persisted. The current surface is **4 tool faces** (`relay`, `relay_spawn`, `workflow_state`, `api_contract`); the old `workflow_state_*` aliases were **removed in 0.2.0**. Docs are Chinese-first; this is a summary, not a full translation.
 
 | 中文（文档） | English |
 |---|---|

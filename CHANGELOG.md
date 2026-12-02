@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.0 (2026-12-02) — 协作增强:ack / 任务依赖 / 切档清场 / 删除旧名
+
+### 破坏性变更
+
+- **删除 5 个 deprecated 旧名**:`workflow_state_status/load/save/use/approve` 不再注册,统一用 `workflow_state(action=status|load|save|use|approve)`。注册工具面 **9 → 4**(relay / relay_spawn / workflow_state / api_contract);`READONLY_ALLOW` 同步只保留 `workflow_state`;lib 内给模型的操作指引、技能文档、README/使用说明同步改口径。
+- **`relay action=profile` 清场需确认(D-13)**:存在旧角色/等待/熔断桶时先回 `profile_switch_needs_confirm`;`confirm=true` 才解绑旧角色、释放等待、清熔断桶并 interrupt 旧会话(回执 `cleanup`);不再静默打断正在跑的角色。
+
+### 新能力
+
+- **显式 ack(M-03 / D-10)**:`relay action=send expectsAck=true` 生成 `msgId` 并在投递正文末附确认指引;新增 `relay action=ack msgId=… [state=ack|done]`:
+  - 槽新增 `pendingAcks[msgId]={from,to,state:sent|acked|done|delivery_failed,sentAt,ackedAt,doneAt,delivery,summary}`(只存摘要;上限 200 按 sentAt 淘汰并累计 `pendingAcksDropped`);
+  - 只有消息目标/协调者/主会话可 ack(代确认 `delegated:true`);只读角色允许 ack(只写私有状态);未知 id `ack_unknown`、越权 `ack_denied`、重复幂等、`done` 不可回退;
+  - `status` 显示未确认/已确认/已处理/投递失败;投递失败不伪装已送达;跨实例三向合并按 msgId 并集、状态取更后一档。
+- **任务依赖(M-04 / D-11)**:`relay_spawn blockedBy=[…]` 写入任务板;未完成依赖默认**警告**(`blockedByPending`),`enforce=true` 才 `status:'blocked'` 拒绝;任务板不可用降级时不因依赖拒绝。
+- **写作用域冲突(M-04 / D-11)**:`writeScopes` 与同项目未完成任务前缀重叠默认**警告**(`writeScopeConflicts`),`enforce=true` 才 `write_scope_conflict`;支持 `src/api` 与 `src/apix` 不算重叠。
+- **切档清场(M-09 / D-13)**:见上;清场不动任务板/台账历史(与 archive/deactivate 的收口区分)。
+- **角色存活/自动重绑(M-08)**:`relay status` 报 `staleBindings`(只在 agents 服务明确返回空时报);旧绑定失联时重新 `relay_spawn` 自动重绑(回执 `reboundFrom`/`reboundReason`),不再要求先 `force`;live 绑定仍回 `exists`。
+- **worktree spike(M-06 / D-12)**:新增 [`docs/worktree-spike.md`](./docs/worktree-spike.md)(宿主约束/方案/风险/结论);0.2.0 **不落地**工作区隔离。
+
+### 测试与门禁
+
+- 全量 **438/438**;`measure-tokens`:active **7168 B / 7424 B(96.6%,0.2.0 新参数使预算从 6.5→7.25 KB)**、技能目录 5394 B、脚手架 2982 token;删除旧名后总注册面 **9727 B → 7168 B(−26%)**。
+- `check-host-contract`、`check-docs`、`check-roadmap`、`sync-preset`、`preflight` 全绿;按 D-9 只跑本地 preflight,不推送 origin。
+- 真实冒烟:0.2.0 的 lib 变更需重启后验证 ack/依赖/切档/重绑;重启后按 `docs/workflow/重启后冒烟-20261202.md` 增补。
+
 ## 0.1.2 (2026-12-02) — 收尾:去重 / kickoffRoles / 技能文档 / 安装器 E2E / 路线校验
 
 ### 新能力

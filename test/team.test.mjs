@@ -112,3 +112,16 @@ test('Q-06/E-05: listTasks 抛错 → 空数组但 health/summary.error 可见(�
   assert.match(String(h.lastError), /TEAM_TASKS_UNAVAILABLE/)
   assert.equal(h.listFailures, 1)
 })
+
+test('D-11/M-04:createTask 透传 blockedBy(依赖);空列表不写该字段', async () => {
+  const { ctx, calls } = makeCtx()
+  const b = createTeamBoard({ ctx })
+  const created = await b.createTask({ id: 'main' }, {
+    subject: 'x', description: 'y', blockedBy: ['t9', 7],
+  })
+  assert.equal(created.enabled, true)
+  assert.deepEqual(calls.createTask[0].blockedBy, ['t9', '7'], 'blockedBy 归一成字符串后透传')
+  await b.createTask({ id: 'main' }, { subject: 'x', description: 'y', blockedBy: [] })
+  assert.equal(calls.createTask[1].blockedBy, undefined, '空 blockedBy 不写字段')
+})
+

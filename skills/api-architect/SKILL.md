@@ -22,7 +22,7 @@ description: >
 | 1. 选范式 | ② 架构师 | `api_contract action=guide` —— REST 做 CRUD、GraphQL 做灵活查询、gRPC 做内部服务 |
 | 2. 取模板 | ② 架构师 | `api_contract action=template kind=openapi\|graphql\|proto\|ratelimit\|security` → 插件**直写** `docs/api/`;已存在默认拒覆盖,显式 `force=true` 先备份再覆盖;直写失败才回全文交会话 `write` |
 | 3. 自检 | ② 架构师 | `api_contract action=lint` → **verdict 必须是 `pass` 才准写「API 契约」小节**:`no_specs` = spec 没落地;`pass_with_skips` = 有候选被跳过、这条结论只覆盖**已扫到的**候选(跳过按"处"算:一处 = 一个文件或一棵未展开的子树,有子树时连分母都无法确定;跳过**记录**多到明细放不下时会写成 `≥N 处`,见下)—— 两种都不是通过 |
-| 4. 登记 | ② 架构师 | spec 路径 + 版本策略 + lint 结论(**含覆盖面**)写进 `架构师.md` 的「API 契约」;契约变更走 `workflow_state(action=save, contractRevision=…)`(旧名 `workflow_state_save`;新入口 `workflow_state(action=save)`,0.2.0 删) |
+| 4. 登记 | ② 架构师 | spec 路径 + 版本策略 + lint 结论(**含覆盖面**)写进 `架构师.md` 的「API 契约」;契约变更走 `workflow_state(action=save, contractRevision=…)` |
 
 > **候选被跳过时怎么办**:lint 会按原因分组留痕,照它的分支处理 ——
 > `depth`(超过 2 层)用 `paths` **精确指到文件**可以补进结论(指到它 2 层内的目录同样有效;

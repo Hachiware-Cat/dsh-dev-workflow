@@ -16,6 +16,15 @@ import assert from 'node:assert/strict'
 import { createSpawnTool } from '../lib/spawn-tool.js'
 
 const ROOT = 'F:/fake/project'
+/** 任务板里的既有任务(项目标签与 createTask 写入口径一致,走 description 前缀)。 */
+function boardTask(over = {}) {
+  const project = over.project === undefined ? 'f:/fake/project' : String(over.project)
+  return Object.assign({
+    id: 'task-x', revision: 1, subject: '既有任务', status: 'pending', ready: true,
+    blockedBy: [], writeScopes: [], writeScopeWarnings: [],
+    description: `[dsh-dev-workflow:project=${project}] 描述`,
+  }, over)
+}
 
 function makeProfile(over = {}) {
   return {
@@ -43,7 +52,8 @@ function makeEnv(opts = {}) {
   const warnings = []
   const expected = []
   const bindings = []
-  const calls = { startActivation: [], createTask: [], assign: [], interrupt: [], ledgers: [] }
+  const calls = { startActivation: [], createTask: [], assign: [], interrupt: [], ledgers: [], listTasks: 0 }
+  const boardHealth = { listFailures: 0, lastError: '' }
   /**
    * 假 tools 服务:`ready=false` 时 restrict/guard 都抛错 → 用一次真实的“两层都失败”。
    * 这是 WP-03/B-03 的关键注入点(不碰真实工作区/宿主)。
@@ -86,7 +96,7 @@ function makeEnv(opts = {}) {
   }
   const teamBoard = {
     enabled: () => opts.teamEnabled !== false,
-    unavailableReason: () => 'stub: Team 未启用',
+    unavailableReason: () => opts.teamReason || 'stub: Team 未启用',
     async createTask(rootAgent, spec) {
       calls.createTask.push(spec)
       return { task: { id: 'task-1', revision: 1 } }
@@ -96,6 +106,25 @@ function makeEnv(opts = {}) {
       return { ok: true, task: Object.assign({}, task, { ownerId: owner, revision: 2 }) }
     },
     async drop() { return true },
+    // 任务板现有任务:用于 blockedBy 依赖与 writeScopes 冲突检测(测试数据,不碰真实 Team)。
+    list() {
+      calls.listTasks += 1
+      if (opts.listFails) {
+        boardHealth.listFailures += 1
+        boardHealth.lastError = String(opts.listFails)
+        return []
+      }
+      return Array.isArray(opts.tasks) ? opts.tasks : []
+    },
+    health: () => ({ enabled: opts.teamEnabled !== false, listFailures: boardHealth.listFailures, lastError: boardHealth.lastError }),
+    projectOf(task) {
+      const desc = String((task && task.description) || '')
+      const prefix = '[dsh-dev-workflow:project='
+      const start = desc.indexOf(prefix)
+      if (start === -1) return ''
+      const end = desc.indexOf(']', start)
+      return end === -1 ? '' : desc.slice(start + prefix.length, end)
+    },
     summary: () => ({ enabled: true, total: 1, pending: 0, inProgress: 1, completed: 0, ready: 0, tasks: [] }),
   }
   const store = {
@@ -207,7 +236,7 @@ test('spawn:只读 guard 是 allow-list —— 白名单放行,未知/新宿主�
   assert.equal(typeof guard, 'function')
   for (const name of ['read', 'read_image', 'glob', 'grep', 'skill', 'relay', 'send_message', 'list_agents',
     'session_search', 'web_search', 'web_fetch', 'job_list', 'job_output',
-    'workflow_state_status', 'workflow_state_load', 'api_contract']) {
+    'workflow_state', 'api_contract']) {
     assert.equal(guard({ name }), undefined, `白名单工具被误拦: ${name}`)
   }
   for (const name of ['write', 'edit', 'pwsh', 'bash', 'relay_spawn', 'schedule_create', 'schedule_edit',
@@ -460,6 +489,23 @@ test('B-10:任务板建任务带项目标签(project=root)', async () => {
   assert.equal(h.calls.createTask[0].project, 'f:/fake/project', '任务标签写归一后的根')
 })
 
+test('M-08:悬空绑定自动重绑(live 绑定仍回 exists)', async () => {
+  const dead = makeEnv({
+    slot: { roleAgents: { be: { role: 'be', agentId: 'old-dead', memberName: 'be-old', at: 'T', readonly: false } } },
+  })
+  const res = await dead.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: dead.exec })
+  assert.equal(res.status, 'spawned', '宿主不认识旧 agent → 允许自动重绑,不再要求 force')
+  assert.equal(res.reboundFrom, 'old-dead')
+  assert.equal(res.reboundReason, 'agent-not-found')
+  assert.match(String(res.note), /自动重绑/)
+
+  const live = makeEnv({
+    slot: { roleAgents: { be: { role: 'be', agentId: 'child-1', memberName: 'be-live', at: 'T', readonly: false } } },
+  })
+  const exists = await live.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: live.exec })
+  assert.equal(exists.status, 'exists', '宿主仍认识该 agent 时保持幂等')
+})
+
 test('B-21/B-25:profile= 默认单次不落盘;setProfile=true 才交给 afterSpawn 落盘', async () => {
   const seen = []
   const h = makeEnv({
@@ -479,3 +525,132 @@ test('B-21/B-25:profile= 默认单次不落盘;setProfile=true 才交给 afterSp
   assert.equal(persisted.profileApplied, undefined)
   assert.match(String(persisted.note), /项目档案已切到/)
 })
+
+// ── D-11 / M-04:任务依赖(blockedBy)与写作用域(writeScopes)预检 ──────────────
+
+test('D-11 blockedBy:依赖未完成默认只警告,照常派活;建任务带 blockedBy', async () => {
+  const h = makeEnv({ tasks: [
+    boardTask({ id: 'task-9', status: 'pending', subject: '前置任务' }),
+    boardTask({ id: 'task-10', status: 'in_progress', subject: '另一前置' }),
+    boardTask({ id: 'task-8', status: 'completed', subject: '已完成' }),
+  ] })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', blockedBy: ['task-9', 'task-10', 'task-8'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned', '默认(不 enforce)必须照常派活')
+  assert.deepEqual(res.blockedByPending, [
+    { id: 'task-9', status: 'pending' },
+    { id: 'task-10', status: 'in_progress' },
+  ])
+  assert.equal(res.blockedByUnavailable, undefined)
+  assert.match(String(res.note), /默认只警告/)
+  assert.match(String(res.note), /enforce=true/)
+  assert.equal(h.calls.startActivation.length, 1)
+  assert.deepEqual(h.calls.createTask[0].blockedBy, ['task-9', 'task-10', 'task-8'],
+    'blockedBy 原样透传给任务板(含已完成项)')
+  const text = h.api.tool.output.render({ role: 'be' }, res)[0].text
+  assert.match(text, /task-9/)
+  assert.match(text, /默认只警告/)
+})
+
+test('D-11 blockedBy:enforce=true 依赖未完成 → status=blocked,不建任务/不派活', async () => {
+  const h = makeEnv({ tasks: [boardTask({ id: 'task-9', status: 'pending' })] })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', blockedBy: ['task-9', 'task-missing'], enforce: true }, exec: h.exec,
+  })
+  assert.equal(res.status, 'blocked')
+  assert.deepEqual(res.blockedByPending, [
+    { id: 'task-9', status: 'pending' },
+    { id: 'task-missing', status: 'missing' },
+  ], '找不到的依赖按 missing 算未完成')
+  assert.match(String(res.note), /enforce=true/)
+  assert.match(String(res.note), /前置任务/)
+  assert.ok(Array.isArray(res.nextActions) && res.nextActions.some((s) => /完成|去掉 enforce/.test(s)))
+  assert.equal(h.calls.createTask.length, 0, '硬拦时不得建任务')
+  assert.equal(h.calls.startActivation.length, 0, '硬拦时不得派活')
+  assert.equal(h.bindings.length, 0, '硬拦时不得绑定角色')
+  const text = h.api.tool.output.render({ role: 'be' }, res)[0].text
+  assert.match(text, /blocked/)
+})
+
+test('D-11 blockedBy:依赖全部已完成 → 放行且无告警', async () => {
+  const h = makeEnv({ tasks: [boardTask({ id: 'task-9', status: 'completed' })] })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: 'x', blockedBy: ['task-9'] }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.blockedByPending, undefined)
+  assert.deepEqual(h.calls.createTask[0].blockedBy, ['task-9'])
+  assert.ok(!/默认只警告/.test(String(res.note)), '依赖已完成时不应出现警告')
+})
+
+test('D-11 任务板不可用(Team 未启用):不因依赖/写作用域拒绝,回执注明 unavailable', async () => {
+  const h = makeEnv({ teamEnabled: false })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: 'x', blockedBy: ['task-9'], writeScopes: ['src/api'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned', '任务板不可用时无数据可查,不得拒绝派活')
+  assert.match(String(res.blockedByUnavailable), /未启用|stub/)
+  assert.match(String(res.writeScopeUnavailable), /未启用|stub/)
+  assert.match(String(res.note), /任务板不可用/)
+  assert.equal(h.calls.createTask.length, 0, 'Team 未启用时不建任务')
+  assert.equal(h.calls.startActivation.length, 1)
+})
+
+test('D-11 任务板 list 失败:按不可用降级(不误拦),原因进回执', async () => {
+  const h = makeEnv({ listFails: 'TEAM_TASKS_UNAVAILABLE' })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: 'x', blockedBy: ['task-9'] }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.match(String(res.blockedByUnavailable), /TEAM_TASKS_UNAVAILABLE/)
+  assert.equal(h.calls.startActivation.length, 1)
+})
+
+test('D-11 writeScopes:与同项目未完成任务的写作用域重叠 → 默认只警告,照常派活', async () => {
+  const h = makeEnv({ tasks: [
+    boardTask({ id: 'task-2', status: 'in_progress', subject: 'BE 改 API', writeScopes: ['src/api'] }),
+    boardTask({ id: 'task-3', status: 'completed', subject: '已完成的 BE', writeScopes: ['src/api'] }),
+    boardTask({ id: 'task-4', status: 'pending', subject: '别的项目', project: 'f:/fake/other', writeScopes: ['src/api'] }),
+  ] })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', writeScopes: ['src/api/v2'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned', '默认(不 enforce)必须照常派活')
+  assert.deepEqual(res.writeScopeConflicts, [
+    { taskId: 'task-2', subject: 'BE 改 API', scopes: ['src/api/v2'], withScopes: ['src/api'] },
+  ], '只报同项目、未完成、前缀重叠的任务')
+  assert.match(String(res.note), /默认只警告/)
+  assert.match(String(res.note), /enforce=true/)
+  assert.equal(h.calls.startActivation.length, 1)
+})
+
+test('D-11 writeScopes:enforce=true 冲突 → status=write_scope_conflict,不建任务/不派活', async () => {
+  const h = makeEnv({ tasks: [boardTask({ id: 'task-2', status: 'pending', subject: 'BE', writeScopes: ['src/api'] })] })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', writeScopes: ['src/api'], enforce: true }, exec: h.exec,
+  })
+  assert.equal(res.status, 'write_scope_conflict')
+  assert.deepEqual(res.writeScopeConflicts, [
+    { taskId: 'task-2', subject: 'BE', scopes: ['src/api'], withScopes: ['src/api'] },
+  ])
+  assert.match(String(res.note), /写作用域/)
+  assert.ok(Array.isArray(res.nextActions) && res.nextActions.some((s) => /writeScopes|完成/.test(s)))
+  assert.equal(h.calls.createTask.length, 0, '硬拦时不得建任务')
+  assert.equal(h.calls.startActivation.length, 0, '硬拦时不得派活')
+  const text = h.api.tool.output.render({ role: 'be' }, res)[0].text
+  assert.match(text, /write_scope_conflict/)
+})
+
+test('D-11 writeScopes:不重叠放行(路径边界/跨项目/已完成都不算冲突)', async () => {
+  const h = makeEnv({ tasks: [
+    boardTask({ id: 'task-2', status: 'in_progress', writeScopes: ['src/api'] }),
+    boardTask({ id: 'task-3', status: 'pending', project: 'f:/fake/other', writeScopes: ['src/api'] }),
+    boardTask({ id: 'task-4', status: 'completed', writeScopes: ['src/api'] }),
+  ] })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: 'x', writeScopes: ['src/apix', 'src/web'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.writeScopeConflicts, undefined)
+  assert.equal(res.writeScopeUnavailable, undefined)
+  assert.ok(!/写作用域冲突/.test(String(res.note)))
+  assert.deepEqual(h.calls.createTask[0].writeScopes, ['src/apix', 'src/web'], 'writeScopes 继续透传任务板')
+})
+

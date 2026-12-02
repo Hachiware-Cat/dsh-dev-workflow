@@ -397,7 +397,7 @@ Phase 1(定位根因)用这些 DSH 工具:
 - **`web_search`/`web_fetch`** — Research error messages, library docs
 
 ⚠️ **跑循环、改代码的是 ③ 开发者或主会话,不是 ④ 质检**:标准档案里 ④ 质检是**只读角色**,
-工具面是 allow-list(`READONLY_ALLOW`),里面**没有 `write` / `edit` / `pwsh`** —— 只读白名单是 `read` / `read_image` / `glob` / `grep` / `skill` / `relay` / `send_message` / `list_agents` / `workflow_state`(status/load;以及 deprecated 旧名 `workflow_state_status` / `workflow_state_load`,0.2.0 删)/ `api_contract` / `session_*` 只读查询 / `web_search` / `web_fetch` / `job_list` / `job_output`(所以它能跑 `api_contract` 核对表、能回消息、也能用 `read_image` 看图,但不能落盘);
+工具面是 allow-list(`READONLY_ALLOW`),里面**没有 `write` / `edit` / `pwsh`** —— 只读白名单是 `read` / `read_image` / `glob` / `grep` / `skill` / `relay` / `send_message` / `list_agents` / `workflow_state`(status/load)/ `api_contract` / `session_*` 只读查询 / `web_search` / `web_fetch` / `job_list` / `job_output`(所以它能跑 `api_contract` 核对表、能回消息、也能用 `read_image` 看图,但不能落盘);
 只读角色的派生路径被两条不同的机制拦下:**`relay_spawn`** 由插件按调用者角色直接拒(回 `readonly_denied`,附出路);**`subagent` 这类派生工具**由挂在它自己作用域上的 agent 级闸门拦下(宿主白名单挡不住它们 —— 闸门挂没挂上在派出回执里自证)。两条都别试。
 
 ### With subagent

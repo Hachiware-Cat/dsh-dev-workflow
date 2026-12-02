@@ -212,15 +212,19 @@ test('accumulateCounters: relay_spawn 成功才计 spawns;失败只计 toolCalls
   assert.equal(act.toolCalls, 3)
 })
 
-test('accumulateCounters: workflow_state_save 计 stateSaves 且 saved=true', () => {
+test('accumulateCounters: workflow_state(action=save) 计 stateSaves 且 saved=true', () => {
   const life = zeroLifetime()
   const act = zeroActivity()
-  const r = accumulateCounters(life, act, 'workflow_state_save', { isError: false, value: { status: 'ok' } })
+  const r = accumulateCounters(life, act, 'workflow_state', { isError: false, value: { op: 'save', status: 'ok' } })
   assert.equal(life.stateSaves, 1)
   assert.equal(act.stateSaves, 1)
   assert.equal(r.saved, true)
-  const r2 = accumulateCounters(life, act, 'workflow_state_save', { isError: true, error: { message: 'x' } })
+  const r2 = accumulateCounters(life, act, 'workflow_state', { isError: true, error: { message: 'x' } })
   assert.equal(r2.saved, false)
+  assert.equal(life.stateSaves, 1)
+  // 非 save 的 action(status/load/use/approve)不算状态落盘
+  const r3 = accumulateCounters(life, act, 'workflow_state', { isError: false, value: { op: 'status' } })
+  assert.equal(r3.saved, false)
   assert.equal(life.stateSaves, 1)
 })
 
@@ -290,20 +294,21 @@ function fakeApplyCtx() {
   return { ctx, registered, listeners, effects, logs }
 }
 
-test('apply: rc.3 冒烟 —— 注册合并后的工具面(workflow_state + 旧名别名)、5 个事件监听、ready 日志带版本/通道', () => {
+test('apply: rc.3 冒烟 —— 注册工具面 4 个(relay/relay_spawn/workflow_state/api_contract)、5 个事件监听、ready 日志带版本/通道', () => {
   const { ctx, registered, listeners, logs } = fakeApplyCtx()
   apply(ctx, { stateStore: 'memory' })
   assert.deepEqual(registered.map((t) => t.name).sort(), [
-    'api_contract', 'relay', 'relay_spawn', 'workflow_state', 'workflow_state_approve', 'workflow_state_load',
-    'workflow_state_save', 'workflow_state_status', 'workflow_state_use',
-  ].sort())
-  // WP-16:旧工具名保留 thin wrapper,描述首句必须标 deprecated;统一入口必须存在。
+    'api_contract', 'relay', 'relay_spawn', 'workflow_state',
+  ])
+  // 0.2.0:旧名分工具已删除 —— 注册面不得再出现 workflow_state_* 的别名
+  assert.deepEqual(registered.map((t) => t.name).filter((n) => n.startsWith('workflow_state_')), [])
   const byName = new Map(registered.map((t) => [t.name, t]))
-  assert.ok(byName.get('workflow_state'))
-  assert.match(String(byName.get('workflow_state').description), /relay action=kickoff/)
-  for (const n of ['workflow_state_status', 'workflow_state_load', 'workflow_state_save', 'workflow_state_use', 'workflow_state_approve']) {
-    assert.match(String(byName.get(n).description), /^\[deprecated\] 用 workflow_state\(action=/, `${n} 必须是 deprecated thin wrapper`)
-  }
+  const unified = byName.get('workflow_state')
+  assert.ok(unified, '统一入口 workflow_state 必须注册')
+  assert.match(String(unified.description), /relay action=kickoff/)
+  assert.doesNotMatch(String(unified.description), /deprecated|旧名/i)
+  // 参数面仍是 5 个 action 的并集
+  assert.deepEqual(unified.parameters.properties.action.enum, ['status', 'load', 'save', 'use', 'approve'])
   const names = listeners.map((l) => l.name)
   for (const ev of ['agent/created', 'session/event', 'agent-preset/selected', 'tools/execute', 'tools/post-execute']) {
     assert.ok(names.includes(ev), `缺少监听 ${ev}`)
@@ -311,6 +316,7 @@ test('apply: rc.3 冒烟 —— 注册合并后的工具面(workflow_state + 旧
   const ready = logs.info.find((m) => m.includes('ready')) || ''
   assert.match(ready, new RegExp(`v${VERSION.replace(/\./g, '\\.')}`), 'ready 日志版本必须等于 constants.VERSION')
   assert.match(ready, /通道=/)
+  assert.equal(/workflow_state_(status|load|save|use|approve)/.test(ready), false, 'ready 日志不得再列旧名')
 })
 
 test('apply: 宿主契约不完整时 ready 日志/告警里点名(不抛错)', () => {  const { ctx, logs } = fakeApplyCtx()
@@ -328,7 +334,7 @@ test('apply: post-execute 处理器真实累加 lifetime(不再只加 toolCalls)
   assert.ok(post, '缺少 tools/post-execute')
   const next = async () => ({ isError: false, value: {} })
   await post.fn({ name: 'relay', agent: null }, { isError: false, value: { status: 'ok', deliveries: [{ ok: true }] } }, next)
-  await post.fn({ name: 'workflow_state_save', agent: null }, { isError: false, value: { status: 'ok' } }, next)
+  await post.fn({ name: 'workflow_state', agent: null }, { isError: false, value: { op: 'save', status: 'written' } }, next)
   await post.fn({ name: 'relay_spawn', agent: null }, { isError: false, value: { status: 'spawned' } }, next)
   // apply 内部 store 不可直接读 —— 用 ready 日志的计数器前缀不可得,这里只断言不抛错且每条都调用 next。
   // 计数逻辑本身已由 accumulateCounters 单测覆盖。

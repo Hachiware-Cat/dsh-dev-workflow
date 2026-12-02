@@ -27,7 +27,7 @@ quality gates, an independent reviewer (relay `@qa`, or a fresh `subagent`), and
 ## Step 0 — 角色边界:谁取证、谁判定、谁落库
 
 标准档案里 **④ 质检是只读角色** —— 工具面是 allow-list(`READONLY_ALLOW`):`read` / `read_image` / `glob` / `grep` / `skill` / `relay` /
-`send_message` / `list_agents` / `workflow_state`(status/load;以及 deprecated 旧名 `workflow_state_status` / `workflow_state_load`,0.2.0 删)/ `api_contract` /
+`send_message` / `list_agents` / `workflow_state`(status/load)/ `api_contract` /
 `session_*` 只读查询 / `web_search` / `web_fetch` / `job_list` / `job_output`;
 **没有 `pwsh`,也没有 `write` / `edit`**。所以本流水线分成三段:
 

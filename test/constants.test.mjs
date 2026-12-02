@@ -43,7 +43,7 @@ test('READONLY_ALLOW:只读角色确实需要的工具在名单里', () => {
     'read', 'read_image', 'glob', 'grep', 'skill', 'relay', 'send_message', 'list_agents',
     'session_search', 'session_event_search', 'session_event_read', 'session_event_trace', 'session_trace',
     'web_search', 'web_fetch', 'job_list', 'job_output',
-    'workflow_state_status', 'workflow_state_load', 'api_contract',
+    'workflow_state', 'api_contract',
   ]) {
     assert.ok(READONLY_ALLOW.includes(name), `只读白名单缺少 ${name}`)
   }
