@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto'
 
 import { createGate, parseActive, stateFilePath } from '../lib/gate.js'
 import { newSlot } from '../lib/store.js'
-import { canonicalRoot } from '../lib/utils.js'
+import { canonicalRoot, normalizeProfile } from '../lib/utils.js'
+import { effectiveWriteIsolation } from '../lib/write-guard.js'
 
 const REQ_REL = 'docs/workflow/项目经理.md'
 const STATE_REL = 'docs/workflow/流程状态.md'
@@ -476,5 +477,88 @@ test('未识别键的提示已包含 engine=(文档/回执口径同步)', () => 
   const p = parseActive('foo=bar\n')
   assert.equal(p.warn.length, 1)
   assert.match(p.warn[0], /stateName= \/ profile= \/ approval= \/ engine=/)
+})
+
+// ── 0.3.1 / D-26:写隔离配置(项目级 .active 覆盖档案) ───────────────────────
+
+test('parseActive:writeIsolation=warn/enforce 大小写不敏感,不产生告警', () => {
+  for (const [raw, want] of [
+    ['writeIsolation=warn', 'warn'], ['writeIsolation=WARN', 'warn'],
+    ['WRITEISOLATION=Enforce', 'enforce'], ['writeisolation=enforce', 'enforce'],
+  ]) {
+    const p = parseActive(`${raw}\n`)
+    assert.equal(p.writeIsolation, want, raw)
+    assert.deepEqual(p.warn, [], `${raw}: ${JSON.stringify(p.warn)}`)
+  }
+  // 缺省 = 空串(不覆盖档案)
+  assert.equal(parseActive('active\n').writeIsolation, '')
+})
+
+test('parseActive:writeIsolation 未知值进 warn 且留空(不覆盖档案,绝不悄悄 enforce)', () => {
+  for (const raw of ['writeIsolation=maybe', 'writeIsolation=1', 'writeIsolation=', 'writeIsolation=Enforced']) {
+    const p = parseActive(`${raw}\n`)
+    assert.equal(p.writeIsolation, '', raw)
+    assert.equal(p.warn.length, 1, `${raw}: ${JSON.stringify(p.warn)}`)
+    assert.match(p.warn[0], /writeIsolation/)
+    assert.match(p.warn[0], /warn\/enforce/)
+  }
+})
+
+test('gate.readActive:writeIsolation 原样透传;未知值走 gateWarn;未知键提示补 writeIsolation=', () => {
+  const gate = gateFor({ [ACTIVE_REL]: 'active\nengine=on\nwriteIsolation=enforce\n' })
+  const act = gate.readActive(ROOT)
+  assert.equal(act.engine, 'on')
+  assert.equal(act.writeIsolation, 'enforce')
+  assert.deepEqual(act.gateWarn, [])
+
+  const bad = gateFor({ [ACTIVE_REL]: 'writeIsolation=on\n' })
+  assert.equal(bad.readActive(ROOT).writeIsolation, '')
+  assert.ok(bad.gateWarnings(ROOT).some((w) => /writeIsolation/.test(w)))
+
+  const unknown = parseActive('foo=bar\n')
+  assert.match(unknown.warn[0], /writeIsolation=/)
+})
+
+test('normalizeProfile:writeIsolation 默认 warn;合法/非法/继承三种口径', () => {
+  const fallback = normalizeProfile('x', {}, {})
+  assert.equal(fallback.writeIsolation, 'warn', '旧项目不配 = warn(行为不变)')
+  assert.equal(fallback.writeIsolationRaw, '')
+
+  assert.equal(normalizeProfile('x', { writeIsolation: 'ENFORCE' }, {}).writeIsolation, 'enforce')
+  assert.equal(normalizeProfile('x', { writeIsolation: 'warn' }, {}).writeIsolation, 'warn')
+
+  // 非法值回落 warn,原始值保留 raw 供告警
+  const bad = normalizeProfile('x', { writeIsolation: 'enforced' }, {})
+  assert.equal(bad.writeIsolation, 'warn')
+  assert.equal(bad.writeIsolationRaw, 'enforced')
+
+  // src 非法 + base 合法 → 继承 base,但仍保留 src 的 raw
+  const inherited = normalizeProfile('x', { writeIsolation: 'bad' }, { writeIsolation: 'enforce' })
+  assert.equal(inherited.writeIsolation, 'enforce')
+  assert.equal(inherited.writeIsolationRaw, 'bad')
+
+  // src/base 都非法 → warn(src 的 raw 优先)
+  const bothBad = normalizeProfile('x', { writeIsolation: 'bad-src' }, { writeIsolation: 'bad-base' })
+  assert.equal(bothBad.writeIsolation, 'warn')
+  assert.equal(bothBad.writeIsolationRaw, 'bad-src')
+})
+
+test('normalizeProfile:writeLeaseTtlMs 默认 900000;正数覆盖;脏值/0 回落默认', () => {
+  assert.equal(normalizeProfile('x', {}, {}).writeLeaseTtlMs, 900000)
+  assert.equal(normalizeProfile('x', { writeLeaseTtlMs: 60000 }, {}).writeLeaseTtlMs, 60000)
+  assert.equal(normalizeProfile('x', { writeLeaseTtlMs: '120000' }, {}).writeLeaseTtlMs, 120000)
+  assert.equal(normalizeProfile('x', { writeLeaseTtlMs: -1 }, {}).writeLeaseTtlMs, 900000)
+  assert.equal(normalizeProfile('x', { writeLeaseTtlMs: 'abc' }, {}).writeLeaseTtlMs, 900000)
+  assert.equal(normalizeProfile('x', { writeLeaseTtlMs: 0 }, {}).writeLeaseTtlMs, 900000)
+})
+
+test('effectiveWriteIsolation:项目级覆盖档案;空不覆盖;脏值容错按 warn', () => {
+  assert.equal(effectiveWriteIsolation({ writeIsolation: 'warn' }, { writeIsolation: 'enforce' }), 'enforce')
+  assert.equal(effectiveWriteIsolation({ writeIsolation: 'enforce' }, { writeIsolation: '' }), 'enforce')
+  assert.equal(effectiveWriteIsolation({ writeIsolation: 'warn' }, {}), 'warn')
+  assert.equal(effectiveWriteIsolation({}, {}), 'warn')
+  assert.equal(effectiveWriteIsolation({ writeIsolation: 'nonsense' }, { writeIsolation: '' }), 'warn')
+  // 大小写容错(档案/active 都是归一后的值,这里只防手搓对象)
+  assert.equal(effectiveWriteIsolation({ writeIsolation: 'ENFORCE' }, {}), 'enforce')
 })
 

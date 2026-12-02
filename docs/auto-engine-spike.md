@@ -138,10 +138,10 @@ workflow_state action=save ...                  # 引擎可在内部调用,但�
 
 ### 5.3 启用门槛(不满足则 C 只能默认关)
 
-1. **写隔离/文件锁**:@be/@fe 自动并行写同一项目根会互相覆盖;至少 `writeScopes enforce` 或 worktree。
-2. **QA 可执行验证(D-16)**:否则"完成"判定只看模型自述。
-3. **liveness**:自动重派前要能判断角色是否真活着(当前仅按需检测)。
-4. **预算/急停/可观测**:token、spawn 次数、步数、halt、台账缺一不可。
+1. **写隔离/文件锁**:0.3.1 已落地 **L0 派活强拦 + L1 `write`/`edit` 守卫 + 单写者租约**(默认 `warn`;开启 C 前建议 `writeIsolation=enforce`)。`pwsh`/`bash` 仍可绕过;真隔离(worktree)未做。
+2. **QA 可执行验证(D-16)**:**按决策暂不做**,QA 仍静态审查;C 的 qa→done 建议保留人工确认。
+3. **liveness**:**按决策保持按需检测**(status/派活时查 agents 服务 + 自动重绑),无后台心跳。
+4. **预算/急停/可观测**:已落地(每 step ≤3 动作、≤2 spawn、连续 2 失败 halt、`engine halt`、台账)。
 
 ## 6. 工作包(建议 0.3)
 

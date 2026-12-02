@@ -31,6 +31,7 @@ import {
   DEAD_SLOT_TTL_MS,
   STATE_VERSION,
 } from '../lib/constants.js'
+import { makeTS } from '../lib/utils.js'
 
 const TMP_DIRS = []
 /** 临时目录一律登记,整套测试结束后统一清理(T-03:此前 18 次 mkdtemp 全部泄漏)。 */
@@ -1268,6 +1269,70 @@ test('WP-24 engine 合并:按 updatedAt 新者保真(不改回旧状态),单调�
   const C = make(dir, 'C'); C.load()
   assert.equal(C.state.projects['r:/p'].engine.state, 'running')
   assert.equal(C.state.projects['r:/p'].engine.rounds, 2)
+})
+
+// ── 0.3.1 / D-26:单写者租约(槽字段 writeLease) ─────────────────────────────
+
+test('0.3.1 writeLease:newSlot 默认 null;旧槽缺省静默;坏形状复位 null 并记 fixup', () => {
+  assert.equal(newSlot().writeLease, null)
+
+  // 旧槽没有这个字段是兼容,不是形状异常
+  const old = normalizeSlot({ project: 'R' })
+  assert.equal(old.slot.writeLease, null)
+  assert.equal(old.fixups.indexOf('writeLease'), -1)
+
+  // 非对象 / 缺 role / 缺 expiresAt → null + fixup
+  for (const bad of ['nope', 42, [], { role: 'be' }, { expiresAt: '2026-12-02 10:15:00' }, { role: 'be', expiresAt: 'not-a-time' }]) {
+    const r = normalizeSlot({ project: 'R', writeLease: bad })
+    assert.equal(r.slot.writeLease, null, JSON.stringify(bad))
+    assert.ok(r.fixups.includes('writeLease'), JSON.stringify(bad))
+  }
+
+  // 合法形状归一(保留 role/agentId/at/expiresAt;数字 expiresAt 转 makeTS)
+  const valid = normalizeSlot({
+    project: 'R',
+    writeLease: { role: 'be', agentId: 'agent-be', at: '2026-12-02 10:00:00', expiresAt: '2026-12-02 10:15:00' },
+  })
+  assert.deepEqual(valid.slot.writeLease, {
+    role: 'be', agentId: 'agent-be', at: '2026-12-02 10:00:00', expiresAt: '2026-12-02 10:15:00',
+  })
+  assert.equal(valid.fixups.indexOf('writeLease'), -1)
+
+  const numeric = normalizeSlot({ project: 'R', writeLease: { role: 'fe', expiresAt: 1000 } })
+  assert.equal(numeric.slot.writeLease.expiresAt, makeTS(1000))
+
+  // 幂等
+  assert.deepEqual(normalizeSlot(valid.slot).slot.writeLease, valid.slot.writeLease)
+})
+
+test('0.3.1 writeLease 合并:取 expiresAt 较晚者;释放(null)不被旧租约复活', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
+  const sa = A.slotOf('r:/p', 'standard')
+  sa.writeLease = { role: 'be', agentId: 'a-be', at: '2026-01-01 00:00:00', expiresAt: '2026-01-01 00:15:00' }
+  assert.equal(A.save(), true)
+
+  const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
+  const sb = B.slotOf('r:/p', 'standard')
+  sb.writeLease = { role: 'fe', agentId: 'b-fe', at: '2026-01-02 00:00:00', expiresAt: '2026-01-02 00:15:00' }
+  assert.equal(B.save(), true)
+
+  // A 的内存仍是旧租约:再 save 必须留 expiresAt 更晚的那份
+  assert.equal(A.save(), true)
+  const merged = readDisk(dir).projects['r:/p'].writeLease
+  assert.equal(merged.role, 'fe', 'expiresAt 较晚者胜出')
+  assert.equal(merged.expiresAt, '2026-01-02 00:15:00')
+  assert.equal(merged.agentId, 'b-fe')
+
+  // A 显式释放(写 null)后 save:磁盘上的新租约不能把它复活
+  const sa2 = A.slotOf('r:/p', 'standard')
+  sa2.writeLease = null
+  assert.equal(A.save(), true)
+  assert.equal(readDisk(dir).projects['r:/p'].writeLease, null, '释放优先,不被合并复活')
+
+  // 新进程重载后保持 null
+  const C = make(dir, 'C'); C.load()
+  assert.equal(C.state.projects['r:/p'].writeLease, null)
 })
 
 

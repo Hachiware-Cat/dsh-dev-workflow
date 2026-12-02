@@ -88,7 +88,11 @@ function makeEnv(opts = {}) {
   }
   const gate = {
     resolveRootInfo: () => ({ root: ROOT, source: 'arg', inferred: false }),
-    readActive: () => ({ exists: false, off: false, stateName: '', profile: '' }),
+    readActive: () => ({
+      exists: false, off: false, stateName: '', profile: '',
+      // 0.3.1:写隔离项目级覆盖(缺省空 = 不覆盖档案)
+      writeIsolation: opts.activeWriteIsolation || '',
+    }),
     evaluateRequirement: () => opts.requirement || ({ state: 'confirmed', locked: false, doc: { chars: 1 }, approval: null, digestWas: '', digestNow: '' }),
     requirementFilePath: () => 'docs/workflow/项目经理.md',
     gatedRoles: () => ['be'],
@@ -662,5 +666,97 @@ test('D-11 writeScopes:不重叠放行(路径边界/跨项目/已完成都不算
   assert.equal(res.writeScopeUnavailable, undefined)
   assert.ok(!/写作用域冲突/.test(String(res.note)))
   assert.deepEqual(h.calls.createTask[0].writeScopes, ['src/apix', 'src/web'], 'writeScopes 继续透传任务板')
+})
+
+// ── 0.3.1 / D-26:写隔离档位(L0 冲突预检默认值 + 回执 + 绑定 scopes) ────────────
+
+test('0.3.1 warn(默认):回执 writeIsolationMode=warn;writeScopes 写进角色绑定', async () => {
+  const h = makeEnv()
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', writeScopes: ['src/api', ' src\\web/ '] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.writeIsolationMode, 'warn', '旧项目默认必须保持 warn')
+  assert.deepEqual(res.writeIsolationScopes, ['src/api', 'src/web'], 'scope 归一后回执')
+  assert.deepEqual(h.slot.roleAgents.be.writeScopes, ['src/api', 'src/web'], 'L1 运行期守卫靠绑定里的 scopes')
+  assert.equal(h.slot.roleAgents.be.writeIsolation, 'warn')
+  const text = h.api.tool.output.render({ role: 'be' }, res)[0].text
+  assert.match(text, /写隔离:warn/)
+  assert.match(text, /writeScopes=src\/api, src\/web/)
+})
+
+test('0.3.1 enforce:写作用域重叠默认硬拦(不需要显式 enforce);回执可复核', async () => {
+  const h = makeEnv({
+    profile: makeProfile({ writeIsolation: 'enforce' }),
+    tasks: [boardTask({ id: 'task-2', status: 'pending', subject: 'BE', writeScopes: ['src/api'] })],
+  })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', writeScopes: ['src/api'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'write_scope_conflict', 'enforce 模式默认硬拦')
+  assert.equal(res.enforce, true)
+  assert.equal(res.writeIsolationMode, 'enforce')
+  assert.match(String(res.note), /生效写隔离=enforce/)
+  assert.match(String(res.note), /enforce=false/)
+  assert.equal(h.calls.createTask.length, 0)
+  assert.equal(h.calls.startActivation.length, 0)
+  assert.equal(h.bindings.length, 0)
+  const text = h.api.tool.output.render({ role: 'be' }, res)[0].text
+  assert.match(text, /写隔离:enforce/)
+})
+
+test('0.3.1 enforce + 显式 enforce=false:降级为警告,照常派活', async () => {
+  const h = makeEnv({
+    profile: makeProfile({ writeIsolation: 'enforce' }),
+    tasks: [boardTask({ id: 'task-2', status: 'pending', subject: 'BE', writeScopes: ['src/api'] })],
+  })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', writeScopes: ['src/api'], enforce: false }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned', '显式 enforce=false 必须能放行')
+  assert.equal(res.writeIsolationMode, 'enforce')
+  assert.deepEqual(res.writeScopeConflicts.map((c) => c.taskId), ['task-2'])
+  assert.match(String(res.note), /仅警告|默认只警告/)
+  assert.equal(h.calls.createTask.length, 1)
+  assert.equal(h.calls.startActivation.length, 1)
+})
+
+test('0.3.1 项目级 .active writeIsolation=enforce 覆盖档案 warn', async () => {
+  const h = makeEnv({
+    profile: makeProfile({ writeIsolation: 'warn' }),
+    activeWriteIsolation: 'enforce',
+    tasks: [boardTask({ id: 'task-2', status: 'pending', writeScopes: ['src/api'] })],
+  })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', writeScopes: ['src/api'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'write_scope_conflict')
+  assert.equal(res.writeIsolationMode, 'enforce')
+})
+
+test('0.3.1 enforce + 未传 writeScopes:照常派活,但回执警告运行期会被拒', async () => {
+  const h = makeEnv({ profile: makeProfile({ writeIsolation: 'enforce' }) })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: '实现' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.writeIsolationMode, 'enforce')
+  assert.deepEqual(res.writeIsolationScopes, [])
+  assert.match(String(res.writeIsolationWarning), /no_write_scope/)
+  assert.match(String(res.note), /writeScopes=\(未登记\)/)
+  assert.deepEqual(h.slot.roleAgents.be.writeScopes, [])
+})
+
+test('0.3.1 enforce 只改写冲突默认值:blockedBy 仍按 D-11 默认只警告', async () => {
+  const h = makeEnv({
+    profile: makeProfile({ writeIsolation: 'enforce' }),
+    tasks: [boardTask({ id: 'task-9', status: 'pending' })],
+  })
+  const res = await h.api.spawnRole({
+    a: { role: 'be', prompt: '实现', blockedBy: ['task-9'] }, exec: h.exec,
+  })
+  assert.equal(res.status, 'spawned', '依赖检查的默认值不在本次改动范围')
+  assert.equal(res.writeIsolationMode, 'enforce')
+  assert.deepEqual(res.blockedByPending, [{ id: 'task-9', status: 'pending' }])
+  assert.match(String(res.note), /前置任务未完成/)
+  assert.equal(h.calls.startActivation.length, 1)
 })
 

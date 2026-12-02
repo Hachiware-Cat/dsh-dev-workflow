@@ -1,8 +1,8 @@
-# 工具参考与约束（dsh-dev-workflow 0.3.0）
+# 工具参考与约束（dsh-dev-workflow 0.3.1）
 
 > 本册是完整手册的「参考」分册：**4 个工具面的 action/参数/回执与错误码、随包技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界**。
 > 第一次装、第一次跑看 [getting-started.md](./getting-started.md)；回执报错先看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.3.0**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
+> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.3.1**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
 
 ## 一、工具面总览（4 个）
 
@@ -26,7 +26,7 @@
 | `engine` | **自动引擎(默认关)**：`engineState=status`(只读)/`on`(启用,需 `.active engine=on` 且档案 `engine!==false`)/`off`/`halt`(急停)/`step`(推进一轮)。on/off/halt/step 仅协调者/主会话;遇 D-7 需求门置 `paused_on_requirement_gate` 并停,等待用户确认 + `workflow_state action=approve` 后再 `step`;引擎永不调用 approve/bypass;每 step ≤3 动作、≤2 spawn,连续 2 次失败 halt |
 | **`kickoff`** | 一句话开工：确保激活→按档案 `kickoffRoles`（默认只协调者）→插件直写初始 `流程状态.md`（失败才回全文）；`roles=["all"]` 或显式列表才一次派齐 |
 | `help` | **一页示例**：15 个业务 action 各一行，不解析项目根/档案/激活门；任何状态可用 |
-| `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）；不释放/不落盘；`verbose=true` 出全量 |
+| `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）、写隔离 `writeIsolation:{mode,lease}`；不释放/不落盘；`verbose=true` 出全量 |
 | `profile` | 查当前档案+可用；带 `profile=<id>` 则切换。**有旧角色/等待/熔断桶时必须 `confirm=true` 才执行**（解绑旧角色、释放等待、清熔断桶、interrupt 旧会话；不回退）；切档后主动失效技能目录缓存 |
 | `ledger` | **插件直写**台账全文（失败才回全文；传 `sinceSeq` 的增量视图落盘失败时**不回**全文）；带 `sinceSeq=<上次 lastSeq>` 只是**增量显示**，落盘仍全量 |
 | `release` | 释放某角色等待（`from=<角色>`，可带 `@`） |
@@ -100,9 +100,9 @@ relay action=kickoff goal="…" roles=["all"] bypass=true  # 需求未确认时�
 | `persona` | 覆盖档案人格（随开场指令注入） |
 | `model` | 覆盖模型 id，**透传到 `startActivation` 顶层 `agentOptions`**（provider 支持时生效） |
 | `reasoningEffort` | 覆盖 reasoning effort（`low`/`medium`/`high`/`max`）；不传取档案，再继承父会话。同样透传 `agentOptions` |
-| `writeScopes` | 任务板写作用域（工作区相对路径前缀）；与**同项目未完成任务**重叠时默认**警告**（`writeScopeConflicts`），`enforce=true` 才硬拦（`write_scope_conflict`） |
+| `writeScopes` | 任务板写作用域（工作区相对路径前缀）；与**同项目未完成任务**重叠时默认**警告**（`writeScopeConflicts`），`enforce=true` 才硬拦；当生效档位 `writeIsolation=enforce` 时默认硬拦（显式 `enforce=false` 可降级） |
 | `blockedBy` | 任务依赖 id；未完成时默认**警告**（`blockedByPending`），`enforce=true` 才硬拦（`status:'blocked'`）；建任务时原样写入任务板 |
-| `enforce` | `blockedBy`/`writeScopes` 命中时是否硬拦（默认 `false`=只警告） |
+| `enforce` | `blockedBy`/`writeScopes` 命中时是否硬拦（默认 `false`=只警告；`writeIsolation=enforce` 时默认 `true`） |
 | `setProfile` | `profile=` 是否落盘改项目档案（默认单次；`true` 才固定） |
 
 > 🚫 **只有协调者/主会话能调本工具**；普通角色（包括只读）一律拒绝（只读 `readonly_denied`，其他角色 `spawn_denied`+出路）。缺人先 `relay action=send to=<协调者>`。
@@ -235,7 +235,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 | `awaitRequirement` | `false`→不受需求门约束；`true`→强制受约束。不写按内置：协调者/只读/`@arch` 豁免，其余（含自定义如 `dba`）受约束 |
 | `model`/`provider` | 透传 `startActivation` 顶层 `agentOptions.model`/provider（留空继承父会话）；**provider 支持就生效**，不支持回 `agentOptionsUnsupported` |
 
-**`relay` 块**（档案里）：`limit`（熔断次数）/`windowMs`（窗口毫秒）/`waitTimeoutMs`（等待超时，缺省 15 分钟）/`autoDeliver`（是否自动投递）/`replyClosesWait: false`（关"回复自动闭合等待"）。**顶层 `kickoffRoles`**：`'coordinator'`（默认）/`'all'`/角色数组，决定 `kickoff` 未传 `roles` 时派谁。
+**`relay` 块**（档案里）：`limit`（熔断次数）/`windowMs`（窗口毫秒）/`waitTimeoutMs`（等待超时，缺省 15 分钟）/`autoDeliver`（是否自动投递）/`replyClosesWait: false`（关"回复自动闭合等待"）。**顶层 `kickoffRoles`**：`'coordinator'`（默认）/`'all'`/角色数组，决定 `kickoff` 未传 `roles` 时派谁。**顶层 `writeIsolation`**：`warn`（默认）/`enforce`；`writeLeaseTtlMs`（默认 900000 = 15 分钟）。`.active` 可用 `writeIsolation=` 按项目覆盖档案。
 
 ### 7.3 组合级配置
 
@@ -344,9 +344,9 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **7710 B**（≈2.2k token） | ≤ 8 KB（8192 B；0.3.x 新增 engine 控制面） |
+| 工具定义（4 个工具面 active） | **7797 B**（≈2.2k token） | ≤ 8 KB（8192 B；0.3.x 新增 engine/writeIsolation） |
 | 技能目录（24 份 description） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 `be`） | **3109 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 `be`） | **3124 token** | ≤ 3.8k token |
 | 旧名 wrapper（5 个） | **0 B**（0.2.0 已删除） | 不计 |
 | 回执样本 `status` / `load` | 784 B / 653 B | — |
 | 台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |
@@ -412,7 +412,8 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 | `unknownProfile` | 指定档案不存在，静默回落 `standard` |
 | `exists` | `relay_spawn` 已登记且 agent 存活；重派传 `force=true` |
 | `unavailable` / `error` | 缺 `startActivation`/provider；派出失败带 `tried` |
-| `blocked` / `write_scope_conflict` | `blockedBy`/`writeScopes` 命中且 `enforce=true` |
+| `blocked` / `write_scope_conflict` | `blockedBy`/`writeScopes` 命中且 `enforce=true`(或 `writeIsolation=enforce` 默认) |
+| `WRITE_SCOPE_DENIED` | L1 写隔离拒绝:`outside_root` / `no_write_scope` / `write_scope_denied` / `write_lease_busy`(`writeIsolation=enforce` 时;`warn` 只告警) |
 | `readonly_denied` / `READONLY_NOT_READY` / `READONLY_CALLER` | 只读角色试图写/派生；加固未就绪；只读调用者不代写 |
 | `nameFallback` / `forceInterrupted` / `reboundFrom` | 子会话名回退 / 换人先 interrupt / 旧绑定失联自动重绑 |
 | `agentOptionsUnsupported` | provider 不支持子会话 `agentOptions`，按继承档位派出 |
@@ -439,9 +440,9 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 - **未确认即派活留痕（F-02）**：主会话放行但回执带 `bypassed`、台账记一笔；角色子会话没有这条路。
 - **契约 lint**：`ERROR>0` 即 FAIL；`no_specs`/`pass_with_skips` 都不算通过；findings 内联 40 条，跳过明细只留 20 条。
 - **技能门**：24 份技能 = 21 角色 + 2 引导 + `api-architect`；角色技能按「激活门 + 当前档案角色集」收窄（standard 24 / lean3 21 / review 12）；`api-architect` 由 `apiSkill`/`enableApi` 单独控制。⚠️ 宿主 `SkillProvider.list` 只接收 cwd，插件只能按**档案**取角色集并集，**做不到按单个角色收窄**；24 份里 11 份栈专属技能无法按项目栈过滤——`status` 会提示。这是宿主契约限制，不是配置项。
-- **`.active` 可选**：只有固定 `stateName=`/`profile=`、写 `off`、写 `approval=skip` 时才需要。
+- **`.active` 可选**：只有固定 `stateName=`/`profile=`、写 `off`、写 `approval=skip`、写 `writeIsolation=warn|enforce` 时才需要。
 - **共享服务由调度者托管**：数据库/后端/dev server 等长驻进程只挂在主会话名下并自愈守护（角色会话结束会带走其进程），纪律见 8.9。
-- **worktree 隔离未落地（0.2.0）**：只做 spike 与设计；实际交付的是 `blockedBy` 任务依赖与 `writeScopes` 冲突警告/可选硬拦。见 [`docs/worktree-spike.md`](../worktree-spike.md)。
+- **worktree 隔离未落地**：只做 spike 与设计；0.3.1 起已交付 **L0 派活前强拦 + L1 `write`/`edit` 运行期守卫 + 单写者租约**（`writeIsolation=enforce` 时生效；默认 `warn`）。`pwsh`/`bash` 仍可绕过，这是 L1 的已知边界，不是 bug；真文件系统隔离见 [`docs/worktree-spike.md`](../worktree-spike.md)。
 - **按单角色收窄技能**：受宿主 `SkillProvider.list(cwd)` 契约限制，当前只能按档案并集；路线与决策见 [`docs/skill-scope-spike.md`](../skill-scope-spike.md)。
 - **自动流程引擎**：当前只有阶段/任务/ack 等"零件"，没有自动调度；建议型/半自动/全自动的分界与风险见 [`docs/auto-engine-spike.md`](../auto-engine-spike.md)。
 

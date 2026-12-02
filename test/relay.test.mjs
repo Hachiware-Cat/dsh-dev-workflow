@@ -2554,3 +2554,89 @@ test('WP-24 engineTick:以树根(调度者)身份派活,避免子会话触发时
   } finally { h.cleanup() }
 })
 
+// ── 0.3.1 / D-26:写隔离状态显示 + 生命周期收口清租约 ────────────────────────
+
+function leaseOf(role = 'be', ms = 15 * 60 * 1000, now = Date.now()) {
+  return { role, agentId: `agent-${role}`, at: makeTS(now), expiresAt: makeTS(now + ms) }
+}
+
+test('0.3.1 status:显示生效 writeIsolation 与未过期租约;过期/无租约显示 null', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    // 默认 warn + 有效租约
+    h.slot.writeLease = leaseOf('be', 60000)
+    const st = await call(h, { action: 'status' })
+    assert.equal(st.writeIsolation.mode, 'warn')
+    assert.equal(st.writeIsolation.lease.role, 'be')
+    assert.equal(st.writeIsolation.lease.expiresAt, h.slot.writeLease.expiresAt)
+    const text = render(h, st)
+    assert.match(text, /写隔离:warn/)
+    assert.match(text, /单写者租约:@be/)
+    assert.match(text, /至 /)
+
+    // 已过期 → 视为无租约(守卫同口径)
+    h.slot.writeLease = leaseOf('be', -1000)
+    const st2 = await call(h, { action: 'status' })
+    assert.equal(st2.writeIsolation.lease, null)
+    assert.match(render(h, st2), /单写者租约:无/)
+
+    // 项目级 .active 覆盖档案
+    const h2 = build({ active: { writeIsolation: 'enforce' } })
+    try {
+      seedTeamSlot(h2)
+      const st3 = await call(h2, { action: 'status' })
+      assert.equal(st3.writeIsolation.mode, 'enforce')
+      assert.match(render(h2, st3), /写隔离:enforce/)
+    } finally { h2.cleanup() }
+  } finally { h.cleanup() }
+})
+
+test('0.3.1 archive 收口清租约,回执/渲染留痕', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.slot.writeLease = leaseOf('be')
+    const res = await call(h, { action: 'archive' })
+    assert.equal(res.status, 'ok')
+    assert.equal(h.slot.writeLease, null, 'archive 后不得留租约')
+    assert.equal(res.writeLeaseReleased.role, 'be')
+    assert.match(String(res.note), /已释放单写者租约 @be/)
+    assert.match(render(h, res), /写租约:已释放 @be/)
+  } finally { h.cleanup() }
+})
+
+test('0.3.1 deactivate 清租约(彻底停工时不留保护债)', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.slot.writeLease = leaseOf('be')
+    const res = await call(h, { action: 'deactivate' })
+    assert.equal(res.status, 'ok')
+    assert.equal(h.slot.writeLease, null)
+    assert.equal(res.writeLeaseReleased.role, 'be')
+    assert.match(String(res.note), /已释放单写者租约 @be/)
+  } finally { h.cleanup() }
+})
+
+test('0.3.1 profile 切档清租约;切到同一档不清', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.rt.profileTable = () => ({ standard: makeProfile(), review: makeProfile({ id: 'review', roles: [{ id: 'arch' }] }) })
+    h.rt.currentProfileId = () => 'standard'
+    h.slot.writeLease = leaseOf('be')
+
+    // 同一档:不是切档,不清
+    const same = await call(h, { action: 'profile', profile: 'standard' })
+    assert.equal(same.status, 'ok')
+    assert.equal(h.slot.writeLease.role, 'be', '没有真正切档不得清租约')
+
+    const res = await call(h, { action: 'profile', profile: 'review', confirm: true })
+    assert.equal(res.status, 'ok')
+    assert.equal(h.slot.writeLease, null)
+    assert.equal(res.writeLeaseReleased.role, 'be')
+    assert.match(String(res.note), /已释放单写者租约 @be/)
+  } finally { h.cleanup() }
+})
+

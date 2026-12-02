@@ -404,18 +404,25 @@ test('sanitizeUserProfiles:剔除保留键/非法档案,数值字段非负校验
   const { entries, invalid } = sanitizeUserProfiles({
     readonlyUnsafeAllow: ['write'],
     bad: 42,
-    neg: { relay: { limit: -1, windowMs: 'abc', waitTimeoutMs: 5 } },
+    neg: { relay: { limit: -1, windowMs: 'abc', waitTimeoutMs: 5 }, writeIsolation: 'enforced', writeLeaseTtlMs: 0 },
     zero: { relay: { limit: 0 } },
     noRelay: { label: 'ok' },
+    goodWrite: { writeIsolation: 'ENFORCE', writeLeaseTtlMs: '60000' },
   })
   assert.equal(Object.hasOwn(entries, 'readonlyUnsafeAllow'), false, '保留键不得当成档案 id')
   assert.equal(Object.hasOwn(entries, 'bad'), false, '非对象档案被忽略')
   assert.deepEqual(entries.neg.relay, { waitTimeoutMs: 5 }, '非法数值字段被剔除(回落默认)')
   assert.deepEqual(entries.zero.relay, { limit: 0 }, 'limit=0 是显式值,必须保留')
   assert.equal(Object.hasOwn(entries, 'noRelay'), true)
+  assert.equal(Object.hasOwn(entries.neg, 'writeIsolation'), false, '非法写隔离档位剔除(回落 warn)')
+  assert.equal(Object.hasOwn(entries.neg, 'writeLeaseTtlMs'), false, '非法 TTL 剔除(回落 15 分钟)')
+  assert.equal(entries.goodWrite.writeIsolation, 'ENFORCE', '合法档位原样保留(归一在 normalizeProfile)')
+  assert.equal(entries.goodWrite.writeLeaseTtlMs, '60000')
   assert.ok(invalid.some((x) => x.id === 'bad' && x.field === '(entry)'))
   assert.ok(invalid.some((x) => x.id === 'neg' && x.field === 'relay.limit'))
   assert.ok(invalid.some((x) => x.id === 'neg' && x.field === 'relay.windowMs'))
+  assert.ok(invalid.some((x) => x.id === 'neg' && x.field === 'writeIsolation'))
+  assert.ok(invalid.some((x) => x.id === 'neg' && x.field === 'writeLeaseTtlMs'))
 })
 
 test('shouldPersistSpawnProfile:profile= 默认单次;setProfile=true 才落盘', () => {
@@ -424,4 +431,191 @@ test('shouldPersistSpawnProfile:profile= 默认单次;setProfile=true 才落盘'
   assert.equal(shouldPersistSpawnProfile({ profile: 'review', setProfile: false }, { id: 'review' }), false)
   assert.equal(shouldPersistSpawnProfile({ profile: 'other', setProfile: true }, { id: 'review' }), false)
   assert.equal(shouldPersistSpawnProfile({ setProfile: true }, { id: 'review' }), false)
+})
+
+// ── 0.3.1 / D-26:L1 写守卫接线(tools/execute 中间件) ────────────────────────
+
+/**
+ * 能真实装配 feature 的最小 ctx:subagents.startActivation 返回子会话,角色绑定由
+ * relay_spawn 写入 store;不连真实 Team/工作区,`.active`/状态文档落在临时目录。
+ */
+function fakeWriteCtx(root) {
+  const registered = []
+  const listeners = []
+  const logs = { info: [], warn: [], error: [] }
+  const main = { id: 'main', session: { header: { cwd: root } } }
+  const children = new Map()
+  let seq = 0
+  const toolsSvc = { register: (def) => { registered.push(def); return () => {} }, schemas: () => [] }
+  const services = {
+    tools: toolsSvc,
+    skills: { registerProvider: () => () => {} },
+    agentPresets: { list: async () => [{ id: 'dsh-dev-workflow', name: '工作流模式' }] },
+    agents: {
+      get: (id) => (String(id) === 'main' ? main : (children.get(String(id)) || null)),
+      roots: () => [main],
+      currentInitiator: () => null,
+    },
+    subagents: {
+      list: () => ['spawn'],
+      getProvider: () => ({ name: 'spawn', capabilities: { agentOptions: true } }),
+      rootOf: () => main,
+      async startActivation(spec) {
+        seq += 1
+        const id = `child-${seq}`
+        const child = {
+          id,
+          session: { header: { cwd: root } },
+          ctx: { get: (n) => (n === 'tools' ? { restrict: () => () => {}, guard: () => () => {} } : null) },
+        }
+        children.set(id, child)
+        return { childId: id, name: spec && spec.name }
+      },
+      async sendMessage() { return 'm' },
+      interrupt() {},
+    },
+    sessionProjections: { stateOf: () => '' },
+  }
+  const ctx = {
+    get: (n) => services[n],
+    on: (name, fn) => { listeners.push({ name, fn }); return () => {} },
+    effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
+    logger: {
+      info: (m) => logs.info.push(String(m)),
+      warn: (m) => logs.warn.push(String(m)),
+      error: (m) => logs.error.push(String(m)),
+      debug: () => {},
+    },
+    tools: toolsSvc,
+  }
+  return { ctx, registered, listeners, logs, main, children }
+}
+
+function writeEnv() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-writeguard-root-'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-writeguard-home-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  return {
+    root, home,
+    restore() {
+      if (prevHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = prevHome
+      try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+      try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* ignore */ }
+    },
+  }
+}
+
+function writeActive(root, text) {
+  fs.mkdirSync(path.join(root, 'docs', 'workflow'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'docs', 'workflow', '.active'), text, 'utf8')
+}
+
+function spawnVia(h, role, scopes) {
+  const tool = h.registered.find((t) => t.name === 'relay_spawn')
+  assert.ok(tool, 'apply 必须注册 relay_spawn')
+  return tool.execute(
+    { role, prompt: `${role} 干活`, writeScopes: scopes },
+    { agent: h.main, signal: new AbortController().signal },
+  )
+}
+
+function execHookOf(h) {
+  const hook = h.listeners.find((l) => l.name === 'tools/execute')
+  assert.ok(hook, 'apply 必须监听 tools/execute')
+  return hook.fn
+}
+
+function writeExec(agent, filePath) {
+  return { name: 'write', agent, arguments: { file_path: filePath }, signal: new AbortController().signal }
+}
+
+test('0.3.1 L1:tools/execute 拦 write/edit(scope/租约/越界),例外与 pwsh 放行', async () => {
+  const env = writeEnv()
+  try {
+    writeActive(env.root, 'active\nwriteIsolation=enforce\n')
+    const h = fakeWriteCtx(env.root)
+    apply(h.ctx, { stateStore: 'memory', requirementApproval: 'off' })
+    const beSpawn = await spawnVia(h, 'be', ['src/be'])
+    const feSpawn = await spawnVia(h, 'fe', ['src/fe'])
+    assert.equal(beSpawn.status, 'spawned', JSON.stringify(beSpawn))
+    assert.equal(feSpawn.status, 'spawned', JSON.stringify(feSpawn))
+    const be = h.children.get(beSpawn.agentId)
+    const fe = h.children.get(feSpawn.agentId)
+    assert.ok(be && fe)
+    const hook = execHookOf(h)
+    let nextCalls = 0
+    const next = async () => { nextCalls += 1; return { ok: true } }
+
+    // scope 内 → 放行(同时取得单写者租约)
+    const ok = await hook(writeExec(be, path.join(env.root, 'src', 'be', 'a.js')), next)
+    assert.deepEqual(ok, { ok: true })
+    assert.equal(nextCalls, 1)
+
+    // 另一个角色在 enforce 下撞租约 → 明确拒绝(code=WRITE_SCOPE_DENIED)
+    await assert.rejects(
+      () => hook(writeExec(fe, path.join(env.root, 'src', 'fe', 'b.js')), next),
+      (e) => e && e.code === 'WRITE_SCOPE_DENIED' && /单写者租约/.test(String(e.message)),
+    )
+    assert.equal(nextCalls, 1, '被拒绝的写不能继续执行')
+
+    // 例外:docs/workflow/** 始终放行
+    await hook(writeExec(be, path.join(env.root, 'docs', 'workflow', '流程状态.md')), next)
+    assert.equal(nextCalls, 2)
+
+    // scope 外 → 拒绝
+    await assert.rejects(
+      () => hook(writeExec(be, path.join(env.root, 'src', 'web', 'x.js')), next),
+      (e) => e && e.code === 'WRITE_SCOPE_DENIED' && /不在允许范围/.test(String(e.message)),
+    )
+    assert.equal(nextCalls, 2)
+
+    // 越出项目根 → 拒绝
+    await assert.rejects(
+      () => hook(writeExec(be, path.join(env.root, '..', 'outside.js')), next),
+      (e) => e && e.code === 'WRITE_SCOPE_DENIED' && /越出了项目根/.test(String(e.message)),
+    )
+    assert.equal(nextCalls, 2)
+
+    // pwsh 不扫描(L1 已知边界):即使路径越界也放行
+    await hook({ name: 'pwsh', agent: be, arguments: { command: 'rm -rf ..' }, signal: new AbortController().signal }, next)
+    assert.equal(nextCalls, 3)
+  } finally { env.restore() }
+})
+
+test('0.3.1 L1:warn 默认不拒绝,但 scope 外写入留 logger.warn', async () => {
+  const env = writeEnv()
+  try {
+    // 没有 .active writeIsolation=enforce → 默认 warn(旧项目行为不变)
+    const h = fakeWriteCtx(env.root)
+    apply(h.ctx, { stateStore: 'memory', requirementApproval: 'off' })
+    const beSpawn = await spawnVia(h, 'be', ['src/be'])
+    assert.equal(beSpawn.status, 'spawned')
+    const be = h.children.get(beSpawn.agentId)
+    const hook = execHookOf(h)
+    let nextCalls = 0
+    const next = async () => { nextCalls += 1; return { ok: true } }
+
+    await hook(writeExec(be, path.join(env.root, 'src', 'web', 'x.js')), next)
+    assert.equal(nextCalls, 1, 'warn 模式必须放行')
+    assert.ok(h.logs.warn.some((m) => /写隔离\(warn\)/.test(m) && /不在 writeScopes/.test(m)), h.logs.warn.join('\n'))
+  } finally { env.restore() }
+})
+
+test('0.3.1 L1:守卫自身抛错 fail-open(next 仍执行,留 logger.warn)', async () => {
+  const env = writeEnv()
+  try {
+    writeActive(env.root, 'active\nwriteIsolation=enforce\n')
+    const h = fakeWriteCtx(env.root)
+    apply(h.ctx, { stateStore: 'memory', requirementApproval: 'off' })
+    const hook = execHookOf(h)
+    let nextCalls = 0
+    const next = async () => { nextCalls += 1; return { ok: true } }
+    // 故意让 agent.id 读取抛错:守卫现场采集失败 → 必须 fail-open,不能卡死写
+    const evil = { get id() { throw new Error('guard-boom') } }
+    await hook(writeExec(evil, path.join(env.root, 'src', 'x.js')), next)
+    assert.equal(nextCalls, 1, '守卫 bug 不能卡死所有写')
+    assert.ok(h.logs.warn.some((m) => /写隔离守卫异常/.test(m) && /guard-boom/.test(m)), h.logs.warn.join('\n'))
+  } finally { env.restore() }
 })

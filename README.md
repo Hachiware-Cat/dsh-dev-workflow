@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.3.0**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.3.1**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -104,6 +104,14 @@ relay action=archive                              # 保留历史、清等待/解
 | ~~`workflow_state_status`~~ 等 5 个旧名 | —— | **0.2.0 已删除**；旧代码/文档里的旧名需改成 `workflow_state(action=…)` |
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
+
+## 0.3.1 变更（写隔离 L0+L1+单写者租约）
+
+- **L0 派活前强拦**:`writeIsolation=enforce` 时 `writeScopes` 重叠默认拒绝(`write_scope_conflict`,显式 `enforce=false` 可降级);`warn`(默认)保持只警告。
+- **L1 运行期守卫**:`writeIsolation=enforce` 时拦截 `write`/`edit`:路径必须在角色绑定的 `writeScopes` 内;例外放行 `docs/workflow/**`、`AGENTS.md`、`.active`;主会话不受 scope 限制但不得越出项目根。拒绝码 `WRITE_SCOPE_DENIED`。
+- **单写者租约**:同项目同时只允许一个写角色;租约默认 15 分钟(`writeLeaseTtlMs`),`workflow_state action=save role=X` 成功、archive/deactivate/切档时释放;`status` 显示 `writeIsolation:{mode,lease}`。
+- **默认 `warn`**:不改变旧项目行为;要启用写隔离:档案 `writeIsolation:"enforce"` 或 `.active` 写 `writeIsolation=enforce`。**已知边界**:`pwsh`/`bash` 不受 L1 拦截(真隔离仍需 worktree,L2 未做)。
+- QA 执行与 liveness:**保持现状**(按决策不做)。
 
 ## 0.3.0 变更（自动引擎骨架，默认关）
 
@@ -235,9 +243,9 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **7710 B**（≈2.2k token） | ≤ 8 KB（8192 B） |
+| 工具定义（4 个工具面 active） | **7797 B**（≈2.2k token） | ≤ 8 KB（8192 B） |
 | 技能目录（24 份） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 = `be`） | **3109 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 = `be`） | **3124 token** | ≤ 3.8k token |
 | ~~旧名 wrapper（5 个）~~ | ~~2279 B~~ → **0 B** | 0.2.0 已删除 |
 | 回执样本：`status` / `load` | 784 B / 653 B | — |
 | 回执样本：台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.1 (2026-12-02) — 写隔离 L0 + L1 + 单写者租约
+
+### 新能力
+
+- **L0 派活前强拦**:`writeIsolation=enforce` 时 `writeScopes` 与同项目未完成任务重叠默认拒绝(`write_scope_conflict`,显式 `enforce=false` 可降级);`warn`(默认)保持只警告。回执带 `writeIsolationMode`。
+- **L1 运行期写守卫**:`write`/`edit` 执行前校验角色绑定的 `writeScopes`;例外 `docs/workflow/**`、`AGENTS.md`、`.active`;主会话不受 scope 限制但不得越出项目根;拒绝抛 `WRITE_SCOPE_DENIED`(reason:outside_root/no_write_scope/write_scope_denied/write_lease_busy)。`warn` 只告警不拦。
+- **单写者租约**:槽 `writeLease={role,agentId,at,expiresAt}`;默认 TTL 15 分钟(`profile.writeLeaseTtlMs`),同一项目同时只允许一个写角色;`workflow_state action=save role=X` 成功、archive/deactivate/切档时释放;`status` 显示 `writeIsolation:{mode,lease}`。
+- **配置**:档案顶层 `writeIsolation`(`warn` 默认 / `enforce`)、`writeLeaseTtlMs`;`.active` 可写 `writeIsolation=warn|enforce` 按项目覆盖;非法值回落/告警。
+
+### 边界与决策
+
+- **只拦 `write`/`edit`**:`pwsh`/`bash` 仍可绕过;真文件系统隔离需要 worktree(L2,未做)。这是 L1 的明确边界,不是缺陷。
+- 默认 `warn`,不改变旧项目行为;要启用:`profile.writeIsolation:"enforce"` 或 `.active writeIsolation=enforce`。
+- QA 执行(D-16)与 liveness 按决策**保持现状**,不在本版范围。
+
+### 测试与门禁
+
+- 全量 **536/536**;`measure-tokens`:active **7797 B / 8192 B(95.2%)**、技能 5394 B、脚手架 3124 token。
+- 写守卫专项 21 例 + 集成用例;`preflight`(契约/Token/快照/路线/文档/链接)全绿;本地 commit/tag,未推送。
+
 ## 0.3.0 (2026-12-02) — 自动引擎骨架(默认关)
 
 ### 新能力

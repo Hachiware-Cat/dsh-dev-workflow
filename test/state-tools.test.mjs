@@ -1148,3 +1148,56 @@ test('M-06:renderOnly / dryRun / 无 role 都不回写;dryRun 只影响回写不
   assert.equal(res3.taskSync, undefined)
   assert.equal(noRole.boardCalls.completeRoleTask.length, 0)
 })
+
+// ── 0.3.1 / D-26:save 成功交还单写者租约 ─────────────────────────────────────
+
+const LEASE_BE = {
+  role: 'be', agentId: 'agent-be', at: '2026-12-02 10:00:00', expiresAt: '2026-12-02 10:15:00',
+}
+
+test('0.3.1 save role=be 写盘成功 → 清掉 be 持有的租约,回执/渲染留痕', async () => {
+  const h = makeWrittenRt({})
+  h.slot.writeLease = { ...LEASE_BE }
+  const tools = createStateTools({ rt: h.rt })
+  const res = await call(tools, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(res.written, true)
+  assert.equal(h.slot.writeLease, null, '交还后 slot.writeLease 必须为 null')
+  assert.deepEqual(res.writeLeaseReleased, { role: 'be', expiresAt: '2026-12-02 10:15:00' })
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /写租约:✓ 已交还 @be/)
+})
+
+test('0.3.1 save 不误清:租约属于别的角色 / 没传 role / dryRun / 写盘失败 都保留', async () => {
+  // ① 租约是 arch,be 保存不释放
+  const other = makeWrittenRt({})
+  other.slot.writeLease = { ...LEASE_BE, role: 'arch' }
+  const t1 = createStateTools({ rt: other.rt })
+  const r1 = await call(t1, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(r1.writeLeaseReleased, undefined)
+  assert.equal(other.slot.writeLease.role, 'arch')
+
+  // ② 没传 role → 不动
+  const noRole = makeWrittenRt({})
+  noRole.slot.writeLease = { ...LEASE_BE }
+  const t2 = createStateTools({ rt: noRole.rt })
+  const r2 = await call(t2, 'save', { root: '/proj' }, { agent: { id: 'child-1' } })
+  assert.equal(r2.writeLeaseReleased, undefined)
+  assert.equal(noRole.slot.writeLease.role, 'be')
+
+  // ③ dryRun → 不动(dryRun 不产生任何状态回写)
+  const dry = makeWrittenRt({})
+  dry.slot.writeLease = { ...LEASE_BE }
+  const t3 = createStateTools({ rt: dry.rt })
+  const r3 = await call(t3, 'save', { root: '/proj', role: 'be', dryRun: true }, { agent: { id: 'child-1' } })
+  assert.equal(r3.writeLeaseReleased, undefined)
+  assert.equal(dry.slot.writeLease.role, 'be')
+
+  // ④ 写盘失败(renderOnly)→ 不动
+  const renderOnly = makeRt({})
+  renderOnly.slot.writeLease = { ...LEASE_BE }
+  const t4 = createStateTools({ rt: renderOnly.rt })
+  const r4 = await call(t4, 'save', { root: '/proj', role: 'be' }, { agent: { id: 'child-1' } })
+  assert.equal(r4.written, false)
+  assert.equal(r4.writeLeaseReleased, undefined)
+  assert.equal(renderOnly.slot.writeLease.role, 'be')
+})
