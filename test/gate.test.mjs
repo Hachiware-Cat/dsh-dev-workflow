@@ -430,3 +430,51 @@ test('需求指纹:字节口径与文本口径对 UTF-8(BOM/CRLF)一致;无 read
   assert.equal(d3.state, 'drifted')
   assert.equal(d3.locked, true)
 })
+
+// ── WP-24 自动流程引擎的项目级开关:.active engine=on|off ───────────────────
+
+test('parseActive:engine=on/off 值大小写不敏感,不产生告警', () => {
+  for (const [raw, want] of [['engine=on', 'on'], ['engine=ON', 'on'], ['ENGINE=On', 'on'], ['engine=off', 'off'], ['engine=OFF', 'off']]) {
+    const p = parseActive(`${raw}\n`)
+    assert.equal(p.engine, want, raw)
+    assert.deepEqual(p.warn, [], `${raw}: ${JSON.stringify(p.warn)}`)
+  }
+  // 缺省 = 空串(未 opt-in);不影响其它键
+  const p = parseActive('active\nstateName=需求A\n')
+  assert.equal(p.engine, '')
+  assert.equal(p.off, false)
+  assert.equal(p.stateName, '需求A')
+})
+
+test('parseActive:engine 未知值进 warn 且不启用(写错绝不能悄悄开)', () => {
+  for (const raw of ['engine=maybe', 'engine=1', 'engine=true', 'engine=']) {
+    const p = parseActive(`${raw}\n`)
+    assert.equal(p.engine, '', raw)
+    assert.equal(p.warn.length, 1, `${raw}: ${JSON.stringify(p.warn)}`)
+    assert.match(p.warn[0], /无法识别/)
+    assert.match(p.warn[0], /engine/)
+    assert.match(p.warn[0], /on\/off/)
+  }
+  // 大小写不敏感的合法值不告警
+  assert.deepEqual(parseActive('ENGINE=Off\n').warn, [])
+})
+
+test('gate.readActive:engine=on 原样透传,且未知 engine 值走 gateWarn', () => {
+  const gate = gateFor({ [ACTIVE_REL]: 'active\nengine=on\n' })
+  const act = gate.readActive(ROOT)
+  assert.equal(act.engine, 'on')
+  assert.equal(act.exists, true)
+  assert.deepEqual(act.gateWarn, [])
+  assert.deepEqual(gate.gateWarnings(ROOT), [])
+
+  const bad = gateFor({ [ACTIVE_REL]: 'engine=onoff\n' })
+  assert.equal(bad.readActive(ROOT).engine, '')
+  assert.ok(bad.gateWarnings(ROOT).some((w) => /engine/.test(w)), JSON.stringify(bad.gateWarnings(ROOT)))
+})
+
+test('未识别键的提示已包含 engine=(文档/回执口径同步)', () => {
+  const p = parseActive('foo=bar\n')
+  assert.equal(p.warn.length, 1)
+  assert.match(p.warn[0], /stateName= \/ profile= \/ approval= \/ engine=/)
+})
+

@@ -1,20 +1,20 @@
-# 工具参考与约束（dsh-dev-workflow 0.2.1）
+# 工具参考与约束（dsh-dev-workflow 0.3.0）
 
 > 本册是完整手册的「参考」分册：**4 个工具面的 action/参数/回执与错误码、随包技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界**。
 > 第一次装、第一次跑看 [getting-started.md](./getting-started.md)；回执报错先看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.2.1**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
+> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.3.0**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
 
 ## 一、工具面总览（4 个）
 
 | 工具面 | 作用 |
 |---|---|
-| `relay` | 互呼编排：**14 个业务 action + `help`**（工具枚举共 15 个 action）。含 `ack`、`kickoff`、`ledger`、`arbitrate`、`archive`、`cleanup`；`from`/`to` 接受 `@role` 归一，`to=lead` 是主会话；`action=help` 不解析项目状态 |
+| `relay` | 互呼编排：**15 个业务 action + `help`**（工具枚举共 16 个 action）。含 `ack`、`kickoff`、`ledger`、`arbitrate`、`archive`、`cleanup`；`from`/`to` 接受 `@role` 归一，`to=lead` 是主会话；`action=help` 不解析项目状态 |
 | `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**仅协调者/主会话**；`profile=` 默认单次不落盘；归档项目回 `status:'archived'` |
 | `workflow_state(action=status\|load\|save\|use\|approve)` | 状态文档的**唯一入口**：`status` 是项目面；`load` 默认只回小节；`save` 渲染并**插件直写**（`documentSha256`/`bytes`，`phase=` 写机器可读阶段）；`use` 切多流程并直写 `.active`；`approve` 独立审批（仅主会话 + `ask_user_question` 证据，或 `selfCertified=true` 红字） |
 | `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`guide`/`checklist` 默认 **`brief=true`**；`template` 由插件直写但**目标已存在默认拒绝**（`force=true` 先备份再覆盖；只读角色不代写） |
 | ~~`workflow_state_status` / `_load` / `_save` / `_use` / `_approve`~~ | **0.2.0 已删除**：统一用 `workflow_state(action=status\|load\|save\|use\|approve)` |
 
-## 二、`relay` —— 互呼编排（14 个 action + `help`，共 15 个 action）
+## 二、`relay` —— 互呼编排（15 个 action + `help`，共 16 个 action）
 
 ### 2.1 action 全表
 
@@ -23,8 +23,9 @@
 | `send`（默认） | 发起互呼并**自动投递**（`subagents.sendMessage` 同树直投，发件人=角色本人，回执 `投递:✓ subagent-direct`；直投失败回落调度者代投，回执 `fallbackFromDirect`）。`expectsAck=true` 生成 `msgId` 并在正文末附确认指引 |
 | `ack` | **确认收到/处理完成（D-10）**：`msgId=<id>`（必填）、`state=ack`（默认）或 `done`、`note` 可选；目标本人或协调者/主会话（代确认 `delegated:true`）可调，只读角色也可 ack；未知 id `ack_unknown`，越权 `ack_denied`；重复 ack 幂等 `already:true`，`done` 不可回退；`state=sent` 超 30 分钟（`profile.relay.ackTtlMs` 可配）在 status 标 `overdue`，只提醒不改状态 |
 | `task` | **任务板完成/重开（D-14）**：`taskId=<id>`、`taskStatus=completed|reopened`、`note` 可选；仅协调者/主会话。`completed` 只接受 `in_progress`（pending 不替角色 claim，回 `task_not_in_progress`）；`completed` 再 complete 幂等；`reopened` 只接受 `completed`；不写台账 |
+| `engine` | **自动引擎(默认关)**：`engineState=status`(只读)/`on`(启用,需 `.active engine=on` 且档案 `engine!==false`)/`off`/`halt`(急停)/`step`(推进一轮)。on/off/halt/step 仅协调者/主会话;遇 D-7 需求门置 `paused_on_requirement_gate` 并停,等待用户确认 + `workflow_state action=approve` 后再 `step`;引擎永不调用 approve/bypass;每 step ≤3 动作、≤2 spawn,连续 2 次失败 halt |
 | **`kickoff`** | 一句话开工：确保激活→按档案 `kickoffRoles`（默认只协调者）→插件直写初始 `流程状态.md`（失败才回全文）；`roles=["all"]` 或显式列表才一次派齐 |
-| `help` | **一页示例**：14 个业务 action 各一行，不解析项目根/档案/激活门；任何状态可用 |
+| `help` | **一页示例**：15 个业务 action 各一行，不解析项目根/档案/激活门；任何状态可用 |
 | `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）；不释放/不落盘；`verbose=true` 出全量 |
 | `profile` | 查当前档案+可用；带 `profile=<id>` 则切换。**有旧角色/等待/熔断桶时必须 `confirm=true` 才执行**（解绑旧角色、释放等待、清熔断桶、interrupt 旧会话；不回退）；切档后主动失效技能目录缓存 |
 | `ledger` | **插件直写**台账全文（失败才回全文；传 `sinceSeq` 的增量视图落盘失败时**不回**全文）；带 `sinceSeq=<上次 lastSeq>` 只是**增量显示**，落盘仍全量 |
@@ -194,7 +195,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 1. **跟激活门**——未激活项目 24 份不出现；激活/切档/显式 `profile=` 派角色时插件**主动让技能目录缓存失效**（`skills.invalidate()`），不再出现"已激活但目录仍是旧空集"；`cfg.roleSkills:"always"` 让角色技能对所有项目现身，`"off"` 整批不注册（`cfg.bootstrapSkills` 另一档、只管两份引导，默认 `"active"`，与 `roleSkills` 互不影响）。
 2. **按当前档案角色集收窄**——`lean3` 无 @arch 就不进 `architecture-diagram`；切档案当场生效；前端三件套含 `qa` 归属，故 `lean3` 里 `ui-ux-pro-max` 仍在；**例外：两份引导只看激活门**。
 3. **改名/改正文约 2 秒内生效**（正文读文件；`description`/`name` 按 mtime 指纹刷缓存）。
-4. **"谁能看见"按 `cwd` 现算**——该 cwd 激活就用它，否则反查该 cwd 有无活跃项目的角色子会话；来路在「角色技能」行写明，反查不到报「隐藏（本 root 未激活…）」。行里份数==目录真有的份数（active standard 报 `24/24`，api 独立一行）。**份数速查**：`standard` **24**/`lean3` **21**/`review` **12**，未激活 0。24 份技能**不带**版本号；status 首屏 `插件:dsh-dev-workflow v0.2.1(本进程已加载)` 里的版本来自 `lib/constants.js` 的 `VERSION`（与 `package.json` 一致），不是技能版本。
+4. **"谁能看见"按 `cwd` 现算**——该 cwd 激活就用它，否则反查该 cwd 有无活跃项目的角色子会话；来路在「角色技能」行写明，反查不到报「隐藏（本 root 未激活…）」。行里份数==目录真有的份数（active standard 报 `24/24`，api 独立一行）。**份数速查**：`standard` **24**/`lean3` **21**/`review` **12**，未激活 0。24 份技能**不带**版本号；status 首屏 `插件:dsh-dev-workflow v0.3.0(本进程已加载)` 里的版本来自 `lib/constants.js` 的 `VERSION`（与 `package.json` 一致），不是技能版本。
 
 **已知限制（宿主契约，不是配置项）**：`SkillProvider.list` 只接收 `cwd`，插件只能按**当前档案角色集**做并集，做不到"@be 只看 be 的技能"；`standard` 里每个角色都会看到 24 份。另外 24 份里有 **11 份栈专属技能**无法按项目栈过滤；`workflow_state action=status` / `relay action=status` 会提示"按需加载即可（与本项目无关的忽略）"。请按需加载 1–2 个，不要一次全挂。
 
@@ -343,15 +344,15 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **7418 B**（≈2.1k token） | ≤ 7.5 KB（7680 B；0.2.x 新增 ack/task/依赖参数） |
+| 工具定义（4 个工具面 active） | **7710 B**（≈2.2k token） | ≤ 8 KB（8192 B；0.3.x 新增 engine 控制面） |
 | 技能目录（24 份 description） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 `be`） | **3045 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 `be`） | **3109 token** | ≤ 3.8k token |
 | 旧名 wrapper（5 个） | **0 B**（0.2.0 已删除） | 不计 |
 | 回执样本 `status` / `load` | 784 B / 653 B | — |
 | 台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |
 | 注册工具面（删除旧名后） | 9 → **4** 个 | 旧名已删 |
 
-> 注：以上为 0.2.1 实测；`node scripts/measure-tokens.mjs` 的阈值与逐工具明细是可执行基线，引用数字时连同版本/时点一起写。
+> 注：以上为 0.3.0 实测；`node scripts/measure-tokens.mjs` 的阈值与逐工具明细是可执行基线，引用数字时连同版本/时点一起写。
 
 **仍会重复付费的路径**（设如此）：`workflow_state action=save` **只在回落时**回新全文让会话再 `write`（同一文档两遍；正文 > **8000 字**时默认只回摘要，传 `full=true` 才贴全文）；`relay action=ledger` 满 200 行实测 **26,959 B / 18,475 字**（约 5.3k token），回落时默认只给摘要 + 最近 5 行，`full=true` 才回全文；`sinceSeq` 只省**显示**、落盘仍是全量；`relay action=arbitrate` 队列是正文全文唯一副本，默认 `peek` 每条只回 120 字摘要，`drain=true` 按 `limit` 取（默认 20，可 1–100，仅协调者/主会话）。
 

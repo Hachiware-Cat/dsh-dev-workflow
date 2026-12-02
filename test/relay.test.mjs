@@ -19,7 +19,7 @@ import assert from 'node:assert/strict'
 
 import { createRelayTool } from '../lib/relay-tool.js'
 import { createDelivery } from '../lib/delivery.js'
-import { pruneUndefined } from '../lib/utils.js'
+import { makeTS, pruneUndefined } from '../lib/utils.js'
 
 const ROOT = 'F:/fake/project'
 
@@ -129,10 +129,15 @@ function build(opts = {}) {
   const services = new Map()
   if (opts.withTeam !== false) services.set('agentTeams', team)
   services.set('subagents', sub)
+  const warns = []
   const ctx = {
     get: (n) => services.get(n) || null,
     effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
-    logger: { warn() {} },
+    logger: {
+      warn: (m) => { warns.push(String(m)) },
+      error: () => {},
+      info: () => {},
+    },
   }
   const storeState = {
     projects: {}, activeProfiles: {}, activeProjects: {}, presetSuppressed: {}, dedupe: {},
@@ -176,7 +181,10 @@ function build(opts = {}) {
       if (a && a.root) return { root: String(a.root), inferred: false, source: 'arg' }
       return { root: ROOT, inferred: true, source: 'agent-cwd' }
     },
-    readActive: () => ({ off: false, stateName: '', profile: '', approvalSkip: false, exists: false }),
+    readActive: () => Object.assign(
+      { off: false, stateName: '', profile: '', approvalSkip: false, exists: false, engine: '', unreadable: false },
+      opts.active || {},
+    ),
     gateStateOf: () => 'none',
     isActive: () => false,
     markActive: () => true,
@@ -276,6 +284,15 @@ function build(opts = {}) {
       if (typeof opts.spawn === 'function') return opts.spawn(arg)
       return { status: 'spawned', agentId: 'agent-x', transport: 'legacy' }
     },
+    /**
+     * WP-24:feature 装配后会把 `stateTools` 回填给自己;引擎 step 用 `statusTool` 读 phase。
+     * 测试默认给一个可注入 phase 的桩(未显式给 phase 时为空 → 引擎不派角色)。
+     */
+    stateTools: opts.stateTools || {
+      statusTool: {
+        async execute() { return { op: 'status', status: 'active', phase: opts.phase === undefined ? '' : opts.phase } },
+      },
+    },
   }
   if (opts.presetAsync === true) {
     rt.presetRowsAsync = async () => [{ id: 'wf-pm', name: 'pm' }]
@@ -287,7 +304,7 @@ function build(opts = {}) {
   const exec = { agent: { id: 'main', session: { header: {} } }, signal: new AbortController().signal }
   const execFor = (id) => ({ agent: { id, session: { header: {} } }, signal: new AbortController().signal })
   const cleanup = () => { try { api.stopTimeoutSweeper() } catch { /* ignore */ } }
-  return { api, tool: api.tool, rt, store, slot, team, teamCalls: calls, teamModes: modes, sub, subCalls, subModes, saveCalls, exec, execFor, cleanup }
+  return { api, tool: api.tool, rt, store, slot, team, teamCalls: calls, teamModes: modes, sub, subCalls, subModes, saveCalls, exec, execFor, cleanup, warns }
 }
 
 /** 预置 Team 绑定:本项目 5 个角色 → Team 成员名。 */
@@ -1692,17 +1709,18 @@ test('E-05: status.health 聚合 store/profiles/team 失败,render 出健康检�
 
 // ── WP-16 help / @ 归一 / WP-17 台账回落 ─────────────────────────────────────
 
-test('WP-16: relay action=help 给 14 个 action 各一行示例,不解析项目状态', async () => {
+test('WP-16: relay action=help 给 15 个 action 各一行示例,不解析项目状态', async () => {
   const h = build()
   try {
     // 故意不 seed 角色绑定/不建项目:help 仍必须可用
     const res = await call(h, { action: 'help' })
     assert.equal(res.status, 'help')
-    assert.equal(res.examples.length, 14)
+    assert.equal(res.examples.length, 15)
     assert.deepEqual(res.actions.sort(), [
-      'ack', 'arbitrate', 'archive', 'cleanup', 'deactivate', 'kickoff', 'ledger',
+      'ack', 'arbitrate', 'archive', 'cleanup', 'deactivate', 'engine', 'kickoff', 'ledger',
       'profile', 'providers', 'presets', 'release', 'send', 'status', 'task',
     ].sort())
+    assert.match(String(res.note), /共 16 个 action/, 'action 总数 15 + help = 16')
     for (const row of res.examples) {
       assert.equal(typeof row.example, 'string')
       assert.match(row.example, /^relay action=/)
@@ -1718,6 +1736,12 @@ test('WP-16: relay action=help 给 14 个 action 各一行示例,不解析项目
     assert.deepEqual(props.taskStatus.enum, ['completed', 'reopened'])
     assert.equal(h.tool.parameters.properties.action.enum.includes('task'), true)
     assert.equal(h.api.READONLY_OK_ACTIONS.includes('task'), false, 'task 是破坏性动作:只读角色不得放行')
+    // WP-24/25:engine 进 action 枚举,且 engineState 有自己的 enum
+    assert.equal(h.api.ACTIONS.length, 16)
+    assert.ok(h.api.ACTIONS.includes('engine'))
+    assert.deepEqual(props.action.enum, h.api.ACTIONS)
+    assert.deepEqual(props.engineState.enum, ['on', 'off', 'halt', 'status', 'step'])
+    assert.ok(h.api.READONLY_OK_ACTIONS.includes('engine'), 'engine 在只读白名单里(仅 status 由执行期再判)')
   } finally { h.cleanup() }
 })
 
@@ -2305,5 +2329,228 @@ test('D-15 ack TTL 无 overdue 时不啰嗦;profile.relay.ackTtlMs 可覆盖(Num
     assert.equal(st.pendingAcks.overdue, 1)
     assert.match(render(h2, st), /其中 1 条已超过 1 分钟未确认/)
   } finally { h2.cleanup() }
+})
+
+// ── WP-24 / D-25:relay action=engine 控制面 + engineTick 事件驱动 ─────────────
+
+test('WP-24 engine status/on:未 opt-in → engine_not_opted_in(不写文件/不落盘);status 只读', async () => {
+  const h = build() // .active 没有 engine=on
+  try {
+    const before = h.saveCalls.count
+    const on = await call(h, { action: 'engine', engineState: 'on' })
+    assert.equal(on.status, 'engine_not_opted_in')
+    assert.equal(on.optIn.ok, false)
+    assert.match(String(on.note), /engine=on/)
+    assert.match(String(on.note), /档案/)
+    assert.match(String(on.note), /不会自动写/)
+    assert.equal(h.slot.engine, undefined, '未 opt-in 不得把槽改成 running')
+    assert.equal(h.saveCalls.count, before, '未 opt-in 不落盘')
+
+    // status:只读 —— 任何人可看,不改状态、不落盘
+    const st = await call(h, { action: 'engine', engineState: 'status' })
+    assert.equal(st.status, 'ok')
+    assert.equal(st.engine.state, 'off')
+    assert.equal(st.engine.enabled, false)
+    assert.equal(st.engine.optIn.reason, 'active_engine_off')
+    assert.equal(h.slot.engine, undefined, 'status 不得顺手创建/修改槽内 engine')
+    assert.equal(h.saveCalls.count, before, 'status 只读不落盘')
+    assert.match(render(h, st), /opt-in=✗/)
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engine on:校验双开关后 state=running、重置计数、save,且本次不自动 step', async () => {
+  const spawned = []
+  const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { spawned.push(arg); return { status: 'spawned' } } })
+  try {
+    h.slot.engine = {
+      state: 'halted', enabledAt: '2026-01-01 00:00:00', updatedAt: '2026-01-01 00:00:00',
+      lastStepAt: '2026-01-01 00:00:00', lastAction: 'engine:halt', lastError: 'spawn_denied',
+      pausedReason: 'deferred', pausedRoles: ['be'], pendingRequirement: { state: 'pending' },
+      rounds: 9, actions: 9, spawns: 9, failures: 2,
+    }
+    const before = h.saveCalls.count
+    const res = await call(h, { action: 'engine', engineState: 'on' })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.engine.state, 'running')
+    assert.equal(res.engine.enabled, true)
+    assert.ok(res.engine.enabledAt !== '')
+    for (const k of ['rounds', 'actions', 'spawns', 'failures']) assert.equal(res.engine[k], 0, `on 必须重置 ${k}`)
+    assert.deepEqual(res.engine.pausedRoles, [])
+    assert.equal(res.engine.pendingRequirement, null)
+    assert.equal(h.slot.engine.lastAction, 'engine:on')
+    assert.equal(h.slot.engine.lastStepAt, '')
+    assert.ok(h.saveCalls.count > before, 'on 必须落盘')
+    assert.equal(spawned.length, 0, 'on 本身不自动 step')
+    assert.match(render(h, res), /relay engine on/)
+    assert.match(render(h, res), /state=running/)
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engine 状态机:step 派活并保存;off/halted 后 step 被拒且不再派活', async () => {
+  const spawned = []
+  const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { spawned.push(arg); return { status: 'spawned', agentId: `a-${arg.role}` } } })
+  try {
+    assert.equal((await call(h, { action: 'engine', engineState: 'on' })).status, 'ok')
+    const step = await call(h, { action: 'engine', engineState: 'step' })
+    assert.equal(step.status, 'ok')
+    assert.equal(step.phase, 'pm')
+    assert.deepEqual(step.actions, [{ role: 'arch', status: 'spawned' }])
+    assert.equal(step.engine.spawns, 1)
+    assert.equal(step.engine.rounds, 1)
+    assert.equal(step.engine.state, 'running')
+    assert.equal(step.paused, false)
+    assert.equal(spawned.length, 1)
+    // 引擎 -> 适配器是扁平 {role,prompt,exec};适配器再映射成 spawnRole 的 {a,exec,root,role}
+    assert.deepEqual(Object.keys(spawned[0]).sort(), ['a', 'exec', 'role', 'root'])
+    assert.equal(spawned[0].role, 'arch')
+    assert.equal(spawned[0].a.role, 'arch')
+    assert.match(String(spawned[0].a.prompt), /【自动流程引擎】阶段 pm/)
+    assert.equal(Object.prototype.hasOwnProperty.call(spawned[0].a, 'bypass'), false)
+    assert.equal(Object.prototype.hasOwnProperty.call(spawned[0].a, 'selfCertified'), false)
+    assert.match(render(h, step), /本次动作:@arch=spawned/)
+
+    const off = await call(h, { action: 'engine', engineState: 'off' })
+    assert.equal(off.engine.state, 'off')
+    const stepOff = await call(h, { action: 'engine', engineState: 'step' })
+    assert.equal(stepOff.status, 'engine_off')
+    assert.equal(stepOff.engine.state, 'off')
+
+    const halt = await call(h, { action: 'engine', engineState: 'halt' })
+    assert.equal(halt.engine.state, 'halted')
+    const stepHalt = await call(h, { action: 'engine', engineState: 'step' })
+    assert.equal(stepHalt.status, 'engine_halted')
+    assert.equal(spawned.length, 1, 'off/halted 后不再派活')
+    assert.match(render(h, stepHalt), /已急停/)
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engine step:paused_on_requirement_gate 允许重试一次(门已 approve 则恢复 running)', async () => {
+  const h = build({ active: { engine: 'on' }, phase: 'be' })
+  try {
+    h.slot.engine = {
+      state: 'paused_on_requirement_gate', pausedReason: 'deferred', pausedRoles: ['qa'],
+      pendingRequirement: { state: 'pending' }, updatedAt: '2026-01-01 00:00:00',
+    }
+    const res = await call(h, { action: 'engine', engineState: 'step' })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.engine.state, 'running')
+    assert.equal(res.engine.pausedReason, '')
+    assert.deepEqual(res.engine.pausedRoles, [])
+    assert.equal(res.paused, false)
+    assert.equal(res.actions.length, 1)
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engine step:D-7 deferred → paused_on_requirement_gate,立即停,回执可见且不 approve/bypass', async () => {
+  const calls = []
+  // phase=arch → 建议 be/fe;这里用含 be/fe 的档案验证"遇到门立即停,不派第二个"
+  const profile = makeProfile({
+    roles: [
+      { id: 'pm', label: '① 项目经理', readonly: false, persona: 'pm' },
+      { id: 'arch', label: '② 架构师', readonly: false, persona: 'arch' },
+      { id: 'be', label: '③ 后端', readonly: false, persona: 'be' },
+      { id: 'fe', label: '③ 前端', readonly: false, persona: 'fe' },
+      { id: 'qa', label: '④ 质检员', readonly: true, persona: 'qa' },
+    ],
+  })
+  const h = build({
+    profile,
+    active: { engine: 'on' },
+    phase: 'arch',
+    spawn: async (arg) => {
+      calls.push(arg)
+      return { status: 'deferred', requirement: { state: 'pending', mode: 'enforce' }, note: '被需求门拦下' }
+    },
+  })
+  try {
+    h.slot.engine = { state: 'running', updatedAt: '2026-01-01 00:00:00' }
+    const before = h.saveCalls.count
+    const res = await call(h, { action: 'engine', engineState: 'step' })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.engine.state, 'paused_on_requirement_gate')
+    assert.equal(res.paused, true)
+    assert.equal(res.pausedReason, 'deferred')
+    assert.deepEqual(res.pausedRoles, ['be', 'fe'])
+    assert.deepEqual(res.pendingRequirement, { state: 'pending', mode: 'enforce' })
+    assert.deepEqual(res.actions, [{ role: 'be', status: 'deferred', reason: '被需求门拦下' }])
+    assert.equal(calls.length, 1, '遇到门立即停,不派 fe')
+    assert.equal(h.slot.engine.state, 'paused_on_requirement_gate')
+    assert.ok(h.saveCalls.count > before, '暂停状态必须落盘')
+    assert.deepEqual(Object.keys(calls[0]).sort(), ['a', 'exec', 'role', 'root'])
+    assert.equal(Object.prototype.hasOwnProperty.call(calls[0].a, 'bypass'), false, '不携带 bypass/approve 参数')
+    assert.match(String(calls[0].a.prompt), /不要绕过需求门/)
+    const text = render(h, res)
+    assert.match(text, /D-7 硬停/)
+    assert.match(text, /不会 approve/)
+    assert.match(text, /workflow_state action=approve/)
+  } finally { h.cleanup() }
+})
+
+test('WP-24 只读角色:engine 只放行 status;on/off/halt/step 一律 readonly_denied', async () => {
+  const h = build({ active: { engine: 'on' } })
+  try {
+    const st = await call(h, { action: 'engine', engineState: 'status' }, h.execFor('role-qa'))
+    assert.equal(st.status, 'ok')
+    assert.equal(st.engine.enabled, true, '只读角色可以看:opt-in 已满足')
+    for (const es of ['on', 'off', 'halt', 'step']) {
+      const r = await call(h, { action: 'engine', engineState: es }, h.execFor('role-qa'))
+      assert.equal(r.status, 'readonly_denied', `${es} 不能放行`)
+    }
+    assert.equal(h.slot.engine, undefined, '被拒的只读控制动作不得改槽')
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engine on/off/halt/step 非协调者/非主会话 → destructive_denied', async () => {
+  const h = build({ active: { engine: 'on' } })
+  try {
+    for (const es of ['on', 'off', 'halt', 'step']) {
+      const r = await call(h, { action: 'engine', engineState: es }, h.execFor('role-arch'))
+      assert.equal(r.status, 'destructive_denied', es)
+      assert.match(String(r.note), /协调者|主会话/)
+    }
+    assert.equal(h.slot.engine, undefined)
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engineTick:仅 running + opt-in 才动作;1500ms 节流;异常只 warn 不抛', async () => {
+  // ① 非 running → null
+  const spawned = []
+  const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { spawned.push(arg); return { status: 'spawned' } } })
+  try {
+    assert.equal(await h.api.engineTick(h.exec), null)
+    h.slot.engine = { state: 'idle', updatedAt: '2026-01-01 00:00:00' }
+    assert.equal(await h.api.engineTick(h.exec), null, 'idle 不自动 tick')
+    // ② 槽内 lastStepAt 太新 → 节流跳过
+    h.slot.engine = { state: 'running', lastStepAt: makeTS(), updatedAt: '2026-01-01 00:00:00' }
+    assert.equal(await h.api.engineTick(h.exec), null, '距 lastStepAt < 1500ms 必须跳过')
+    // ③ 正常 tick:派活、写回槽、落盘
+    h.slot.engine = { state: 'running', updatedAt: '2026-01-01 00:00:00' }
+    const first = await h.api.engineTick(h.exec)
+    assert.ok(first, 'running 且未节流时必须 step')
+    assert.equal(first.state, 'running')
+    assert.equal(spawned.length, 1)
+    assert.equal(h.slot.engine.spawns, 1)
+    // ④ 同一窗口内第二次(内存节流)→ null,不重复派活
+    assert.equal(await h.api.engineTick(h.exec), null)
+    assert.equal(spawned.length, 1)
+    // ⑤ 异常只 logger.warn,绝不抛出
+    h.rt.gate.readActive = () => { throw new Error('boom-active') }
+    const crashed = await h.api.engineTick(h.exec)
+    assert.equal(crashed, null)
+    assert.ok(h.warns.some((w) => /engineTick/.test(w)), JSON.stringify(h.warns))
+  } finally { h.cleanup() }
+})
+
+test('WP-24 engineTick:以树根(调度者)身份派活,避免子会话触发时被 spawn_denied 熔断', async () => {
+  const execs = []
+  const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { execs.push(arg.exec); return { status: 'spawned' } } })
+  try {
+    h.slot.engine = { state: 'running', updatedAt: '2026-01-01 00:00:00' }
+    const r = await h.api.engineTick(h.execFor('role-arch'))
+    assert.ok(r)
+    assert.equal(execs.length, 1)
+    assert.equal(execs[0].agent.id, 'main', 'tick 用树根身份执行 spawnRole,不是触发 tick 的 @arch')
+    assert.equal(execs[0].signal && typeof execs[0].signal.aborted, 'boolean', '原 exec 的 signal 等上下文字段保留')
+  } finally { h.cleanup() }
 })
 

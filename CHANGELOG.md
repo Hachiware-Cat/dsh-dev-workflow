@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 (2026-12-02) — 自动引擎骨架(默认关)
+
+### 新能力
+
+- **`relay action=engine engineState=status|on|off|halt|step`**(D-25):`status` 只读(任何角色);`on/off/halt/step` 仅协调者/主会话。action 总数 15→16(业务 15 + help)。
+- **双开关(D-22)**:启用需 `.active` 写 `engine=on` **且** 档案顶层 `engine !== false`;不满足回 `engine_not_opted_in`,插件绝不自动改文件。默认关。
+- **C 形态(D-20)**:`step` 按 `phase` 自动派下一阶段角色;遇 D-7 需求门(`deferred`/`bypass_required`)置 `paused_on_requirement_gate` 并立即停,回执列 `pausedRoles/pendingRequirement`;用户确认 + `workflow_state action=approve` 后 `step` 重试。**引擎永不调用 approve/bypass/selfCertified**,interrupt/archive/切档不自动。
+- **预算(D-24)**:每 step ≤3 动作、≤2 spawn;连续 2 次失败 `halted`;`engine halt` 急停。
+- **事件驱动**:`tools/post-execute` 后在 1500ms 节流与 busy 锁内 tick;无后台定时器;重启从 `state.json` 恢复。槽新增 `engine` 状态(旧槽静默归一为 off;跨实例按 `updatedAt` 新者 + 计数 max 合并)。
+
+### 决策记录
+
+- D-19 技能收窄:**按需加载**,不改机制、不扩宿主契约、不做 worktree。
+- D-20 引擎目标 **C**(全自动,遇 D-7 硬停);D-21 放核心;D-23 先骨架;D-25 用 `relay action=engine`。
+
+### 测试与门禁
+
+- 全量 **492/492**;`measure-tokens`:active **7710 B / 8192 B(94.1%,预算 7.5→8KB)**、技能 5394 B、脚手架 3109 token;PASS。
+- `check-host-contract`、`check-docs`、`check-roadmap`、`sync-preset`、`preflight` 全绿;本地 commit/tag,**未推送**。
+- 引擎默认关;开启前建议先完成写隔离/QA 执行/liveness(见 `docs/auto-engine-spike.md` §5.3)。
+
 ## 0.2.1 (2026-12-02) — 收尾:任务板联动 / ack overdue / 手册拆册
 
 ### 新能力

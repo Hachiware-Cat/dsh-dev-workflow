@@ -27,6 +27,7 @@ import {
   presetFromProjection,
   probeHostContract,
   readMaybeFile,
+  runEngineTick,
   validateConfig,
   sanitizeUserProfiles,
   shouldPersistSpawnProfile,
@@ -338,6 +339,46 @@ test('apply: post-execute 处理器真实累加 lifetime(不再只加 toolCalls)
   await post.fn({ name: 'relay_spawn', agent: null }, { isError: false, value: { status: 'spawned' } }, next)
   // apply 内部 store 不可直接读 —— 用 ready 日志的计数器前缀不可得,这里只断言不抛错且每条都调用 next。
   // 计数逻辑本身已由 accumulateCounters 单测覆盖。
+})
+
+// ── WP-24:事件驱动 engine tick 的安全包装 ─────────────────────────────────
+
+test('runEngineTick:没有 engineTick 时返回 null;异常只 warn 不抛;返回值原样透传', async () => {
+  // 旧装配 / 未启用:没有入口也不能抛
+  assert.equal(await runEngineTick(null, {}, null), null)
+  assert.equal(await runEngineTick({}, {}, { warn() {} }), null)
+  assert.equal(await runEngineTick({ engineTick: 'not-a-function' }, {}, null), null)
+
+  // engineTick 抛错:必须被吞掉(logger.warn 一次),不把工具调用打成失败
+  const warns = []
+  const broken = { engineTick: async () => { throw new Error('tick boom') } }
+  assert.equal(await runEngineTick(broken, { name: 'relay' }, { warn: (m) => warns.push(String(m)) }), null)
+  assert.equal(warns.length, 1)
+  assert.match(warns[0], /engineTick/)
+  assert.match(warns[0], /tick boom/)
+  // logger 本身抛错也不能冒出去
+  assert.equal(await runEngineTick(broken, {}, { warn: () => { throw new Error('logger boom') } }), null)
+  assert.equal(await runEngineTick(broken, {}, null), null)
+
+  // 正常 tick:exec 原样传入,返回值透传
+  const seen = []
+  const ok = { engineTick: async (exec) => { seen.push(exec); return { state: 'running', actions: [] } } }
+  const r = await runEngineTick(ok, { name: 'relay' }, null)
+  assert.deepEqual(r, { state: 'running', actions: [] })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].name, 'relay')
+})
+
+test('apply: tools/post-execute 路径存在,且引擎 tick 失败不把工具结果打成失败(冒烟)', async () => {
+  const { ctx, listeners } = fakeApplyCtx()
+  apply(ctx, { stateStore: 'memory' })
+  const post = listeners.find((l) => l.name === 'tools/post-execute')
+  assert.ok(post, '缺少 tools/post-execute')
+  // 真实装配后的 tick 会在 post-execute 里跑:agent=null → 解析 root/profile 后 opt-in 不满足,
+  // 应安静返回 null;关键断言是 next() 仍被调用、结果不被污染。
+  const next = async () => ({ isError: false, value: { status: 'ok' } })
+  const out = await post.fn({ name: 'relay', agent: null }, { isError: false, value: { status: 'ok' } }, next)
+  assert.deepEqual(out, { isError: false, value: { status: 'ok' } })
 })
 
 test('libDigestFor:lib 内容变化会改指纹;读不到返回空串', () => {

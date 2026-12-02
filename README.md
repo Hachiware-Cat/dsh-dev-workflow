@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.2.1**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.3.0**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -97,13 +97,21 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 工具面 | action / 关键参数 | 说明 |
 |---|---|---|
-| `relay` | `send` `ack` `task` `kickoff` `status` `release` `cleanup` `arbitrate` `profile` `ledger` `providers` `presets` `deactivate` `archive` + **`help`** | **14 个 action**(业务 action)+ `help`,共 **15 个 action**;`help` 给 14 行示例且不解析项目状态 |
+| `relay` | `send` `ack` `task` `kickoff` `engine` `status` `release` `cleanup` `arbitrate` `profile` `ledger` `providers` `presets` `deactivate` `archive` + **`help`** | **15 个 action**(业务 action)+ `help`,共 **16 个 action**;`help` 给 15 行示例且不解析项目状态 |
 | `relay_spawn` | 无 action；`role` / `prompt` / `profile` / `force` / `provider` / `model` / `reasoningEffort` / `writeScopes` | 在同一棵 subagent 树里派角色；仅协调者/主会话 |
 | `workflow_state` | `status` / `load` / `save` / `use` / `approve` | 项目面（门/阶段/待办/健康）；`save`/`use`/`approve` 是写类 |
 | `api_contract` | `guide` / `template` / `lint` / `checklist` / `status` | 契约设计/校验；`template` 直写且默认拒绝覆盖已有 spec |
 | ~~`workflow_state_status`~~ 等 5 个旧名 | —— | **0.2.0 已删除**；旧代码/文档里的旧名需改成 `workflow_state(action=…)` |
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
+
+## 0.3.0 变更（自动引擎骨架，默认关）
+
+- **`relay action=engine engineState=status|on|off|halt|step`**（仅协调者/主会话；status 只读）：双开关 `.active engine=on` + 档案 `engine !== false` 才允许 `on`;启用不自动 step。
+- **C 形态(D-20)**:step 自动派下一阶段角色;遇 **D-7 需求门**置 `paused_on_requirement_gate` 并停,等你确认 + `workflow_state action=approve` 后重试;**引擎永不调用 approve/bypass/selfCertified**;interrupt/archive/切档不自动。
+- **预算(D-24)**:每 step ≤3 动作、≤2 spawn;连续 2 次失败 `halted`;`engine halt` 急停。事件驱动(1500ms 节流、无后台定时器、重启从 `state.json` 恢复)。
+- **默认关**:未 opt-in 时 `engine` 只回 `engine_not_opted_in`;开启前建议先完成写隔离/QA 执行/liveness(见 spike)。
+- 技能收窄**按需加载**(D-19,不改机制);引擎设计/边界见 [`docs/auto-engine-spike.md`](./docs/auto-engine-spike.md)。
 
 ## 0.2.1 变更（收尾：任务联动 / ack overdue / 手册拆册）
 
@@ -187,7 +195,7 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 工具面 | 作用 |
 |---|---|
-| `relay` | 互呼编排：**14 个业务 action + `help`**（工具枚举共 15 个 action）。含 `ack`（确认/处理完成）、`task`（任务板完成/重开）、`kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup`。`from`/`to` 接受 `@role` 归一；`to=lead` 是主会话；`from` 与调用者身份不符回 `from_spoofed`；`action=help` 不解析项目状态 |
+| `relay` | 互呼编排：**15 个业务 action + `help`**（工具枚举共 16 个 action）。含 `ack`（确认/处理完成）、`task`（任务板完成/重开）、`engine`（自动引擎控制：status/on/off/halt/step）、`kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup`。`from`/`to` 接受 `@role` 归一；`to=lead` 是主会话；`from` 与调用者身份不符回 `from_spoofed`；`action=help` 不解析项目状态 |
 | `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force` 仅协调者/主会话；`profile=` **默认单次不落盘**（要固定传 `setProfile=true`）；归档项目回 `status:'archived'` |
 | `workflow_state(action=status\|load\|save\|use\|approve)` | 状态文档的**唯一入口**。`status` 是项目面（门/阶段/待办/健康检查）；`load` 读回小节（默认**只回小节**，`full=true` 才回全文摘要）；`save` 渲染并**插件直写**（回执带 `documentSha256`/`bytes`，`phase=` 写机器可读阶段）；`use` 切多流程并直写 `.active`；`approve` 独立审批（仅主会话 + `ask_user_question` 证据，或 `selfCertified=true` 红字） |
 | `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`guide`/`checklist` 默认 **`brief=true`**（目录/关键段），`brief=false` 回全文；`template` 由插件直写但**目标已存在默认拒绝**（`force=true` 先备份到 `docs/api/.backup/` 再覆盖；只读角色不代写） |
@@ -227,9 +235,9 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **7418 B**（≈2.1k token） | ≤ 7.5 KB（7680 B） |
+| 工具定义（4 个工具面 active） | **7710 B**（≈2.2k token） | ≤ 8 KB（8192 B） |
 | 技能目录（24 份） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 = `be`） | **3045 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 = `be`） | **3109 token** | ≤ 3.8k token |
 | ~~旧名 wrapper（5 个）~~ | ~~2279 B~~ → **0 B** | 0.2.0 已删除 |
 | 回执样本：`status` / `load` | 784 B / 653 B | — |
 | 回执样本：台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |

@@ -2,7 +2,7 @@
 
 > 本册覆盖：**排障前 10 条 → 全量排障表 → 逃生阀总表 → 升级/重启/回滚**。
 > 参数/回执字段的含义看 [reference.md](./reference.md)；安装与预设同步步骤看 [getting-started.md](./getting-started.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 口径速览：4 个工具面（`relay` 14 个 action + `help`，共 15 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.2.1。
+> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.3.0。
 
 ## 一、先跑只读自检
 

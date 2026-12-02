@@ -1167,3 +1167,107 @@ test('D-10 pendingAcks 落盘/重载保真(旧 state 没有该字段也能正常
   assert.deepEqual(D.state.projects['r:/p'].pendingAcks, {})
 })
 
+// ── WP-24 / D-22:自动流程引擎状态(槽字段 engine) ───────────────────────────
+
+test('WP-24 engine:newSlot 默认 off;旧槽缺省静默归一;坏形状复位并记 fixup', () => {
+  const fresh = newSlot()
+  assert.equal(fresh.engine.state, 'off')
+  assert.deepEqual(fresh.engine.pausedRoles, [])
+  assert.equal(fresh.engine.pendingRequirement, null)
+  for (const k of ['rounds', 'actions', 'spawns', 'failures']) assert.equal(fresh.engine[k], 0, k)
+
+  // 旧槽(盘上没有 engine)是兼容,不是形状异常
+  const old = normalizeSlot({ project: 'R' })
+  assert.equal(old.slot.engine.state, 'off')
+  assert.equal(old.fixups.indexOf('engine'), -1)
+
+  // 非对象 → 复位为默认并点名
+  const bad = normalizeSlot({ project: 'R', engine: 'not-an-object' })
+  assert.equal(bad.slot.engine.state, 'off')
+  assert.ok(bad.fixups.includes('engine'))
+
+  // 部分字段/脏值:逐字段归一(未知 state 回落 off、计数取非负整数、暂停角色去重)
+  const partial = normalizeSlot({
+    project: 'R',
+    engine: {
+      state: 'paused_on_requirement_gate',
+      pausedReason: 'deferred',
+      pausedRoles: ['be', 'be', '', 5],
+      pendingRequirement: { state: 'pending' },
+      rounds: '4',
+      actions: -1,
+      spawns: 2.7,
+      failures: 'x',
+    },
+  })
+  assert.equal(partial.slot.engine.state, 'paused_on_requirement_gate')
+  assert.equal(partial.slot.engine.pausedReason, 'deferred')
+  assert.deepEqual(partial.slot.engine.pausedRoles, ['be'])
+  assert.deepEqual(partial.slot.engine.pendingRequirement, { state: 'pending' })
+  assert.equal(partial.slot.engine.rounds, 4)
+  assert.equal(partial.slot.engine.actions, 0)
+  assert.equal(partial.slot.engine.spawns, 2)
+  assert.equal(partial.slot.engine.failures, 0)
+  const unknownState = normalizeSlot({ project: 'R', engine: { state: 'weird' } })
+  assert.equal(unknownState.slot.engine.state, 'off')
+  // 归一幂等
+  assert.deepEqual(normalizeSlot(partial.slot).slot.engine, partial.slot.engine)
+})
+
+test('WP-24 engine 参与空槽判定:显式开过/跑过的槽不被空槽 TTL 回收', () => {
+  const idle = newSlot()
+  assert.equal(isEmptySlot(idle), true, '默认 off 的空槽仍是空槽')
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { engine: { state: 'running' } })), false)
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { engine: { state: 'off', rounds: 1 } })), false)
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { engine: { state: 'off', enabledAt: '2026-12-02 10:00:00' } })), false)
+})
+
+test('WP-24 engine 合并:按 updatedAt 新者保真(不改回旧状态),单调计数取 max', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
+  const sa = A.slotOf('r:/p', 'standard')
+  sa.engine = Object.assign(newSlot().engine, { state: 'off', updatedAt: '2026-01-01 00:00:00' })
+  assert.equal(A.save(), true)
+
+  const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
+  const sb = B.slotOf('r:/p', 'standard')
+  sb.engine = Object.assign(newSlot().engine, {
+    state: 'running',
+    enabledAt: '2026-01-02 00:00:00',
+    updatedAt: '2026-01-02 00:00:00',
+    lastAction: 'engine:on',
+    rounds: 2,
+    actions: 3,
+    spawns: 1,
+    failures: 0,
+  })
+  assert.equal(B.save(), true)
+
+  // A 的内存是更旧的状态:合并必须保留 B 的 running,不能把状态改回旧值
+  const sa2 = A.slotOf('r:/p', 'standard')
+  sa2.engine = Object.assign(newSlot().engine, {
+    state: 'idle',
+    updatedAt: '2026-01-01 12:00:00',
+    lastAction: 'engine:step',
+    rounds: 1,
+    actions: 1,
+    spawns: 1,
+    failures: 2,
+  })
+  assert.equal(A.save(), true)
+  const disk = readDisk(dir).projects['r:/p'].engine
+  assert.equal(disk.state, 'running', 'updatedAt 更新的 running 必须胜出')
+  assert.equal(disk.lastAction, 'engine:on')
+  assert.equal(disk.enabledAt, '2026-01-02 00:00:00')
+  assert.equal(disk.rounds, 2, '单调计数取 max,不因合并回退')
+  assert.equal(disk.actions, 3)
+  assert.equal(disk.spawns, 1)
+  assert.equal(disk.failures, 2, '任一侧的失败计数不能被合并吃掉')
+
+  // 新进程重载后引擎状态保真
+  const C = make(dir, 'C'); C.load()
+  assert.equal(C.state.projects['r:/p'].engine.state, 'running')
+  assert.equal(C.state.projects['r:/p'].engine.rounds, 2)
+})
+
+
