@@ -39,15 +39,32 @@ function makeEnv(opts = {}) {
   }, opts.slot || {})
   const restrictions = []
   const guards = []
+  const errors = []
+  const warnings = []
+  const expected = []
   const bindings = []
   const calls = { startActivation: [], createTask: [], assign: [], interrupt: [], ledgers: [] }
+  /**
+   * 假 tools 服务:`ready=false` 时 restrict/guard 都抛错 → 用一次真实的“两层都失败”。
+   * 这是 WP-03/B-03 的关键注入点(不碰真实工作区/宿主)。
+   */
+  const tools = {
+    ready: opts.toolsReady !== false,
+    restrict(filter) {
+      if (!tools.ready) throw new Error('tools service not ready')
+      restrictions.push(filter)
+      return () => {}
+    },
+    guard(fn) {
+      if (!tools.ready) throw new Error('tools service not ready')
+      guards.push(fn)
+      return () => {}
+    },
+  }
   const child = {
     id: 'child-1',
     ctx: {
-      get: (n) => (n === 'tools' ? {
-        restrict: (filter) => { restrictions.push(filter); return () => {} },
-        guard: (fn) => { guards.push(fn); return () => {} },
-      } : null),
+      get: (n) => (n === 'tools' ? tools : null),
     },
   }
   const sub = {
@@ -122,14 +139,22 @@ function makeEnv(opts = {}) {
     markActive: () => true,
     afterSpawn: () => {},
     storeSave: () => true,
-    expectReadonly: () => true,
+    expectReadonly: (childId, info) => { expected.push({ childId, info }); return true },
     readonlyApplied: new Set(),
     derivedGuards: new Map(),
     requirementStateText: (x) => `需求门:${x.state}`,
   }
-  const api = createSpawnTool({ ctx: { get: () => null }, cfg: {}, rt })
+  Object.assign(rt, opts.rtOver || {})
+  const ctx = { get: () => null }
+  if (opts.noLogger !== true) {
+    ctx.logger = {
+      error: (m) => errors.push(String(m)),
+      warn: (m) => warnings.push(String(m)),
+    }
+  }
+  const api = createSpawnTool({ ctx, cfg: opts.cfg || {}, rt })
   const exec = { agent: { id: 'main', session: { header: {} } }, signal: new AbortController().signal }
-  return { api, rt, exec, slot, calls, restrictions, guards, bindings, child }
+  return { api, rt, exec, slot, calls, restrictions, guards, bindings, child, tools, errors, warnings, expected }
 }
 
 test('spawn:startActivation 必须是扁平 spec,且 cwd/name/parent 在顶层', async () => {
@@ -172,7 +197,132 @@ test('spawn:只读角色逐名 restrict + guard,回执自证', async () => {
   assert.equal(h.guards.length, 1)
   assert.equal(res.readonlyRestriction, true)
   assert.equal(res.derivedGuard, true)
+  assert.equal(res.readonlyInstall, 'immediate')
 })
+
+test('spawn:只读 guard 是 allow-list —— 白名单放行,未知/新宿主工具默认拒绝', async () => {
+  const h = makeEnv()
+  await h.api.spawnRole({ a: { role: 'qa', prompt: '验收' }, exec: h.exec })
+  const guard = h.guards[0]
+  assert.equal(typeof guard, 'function')
+  for (const name of ['read', 'read_image', 'glob', 'grep', 'skill', 'relay', 'send_message', 'list_agents',
+    'session_search', 'web_search', 'web_fetch', 'job_list', 'job_output',
+    'workflow_state_status', 'workflow_state_load', 'api_contract']) {
+    assert.equal(guard({ name }), undefined, `白名单工具被误拦: ${name}`)
+  }
+  for (const name of ['write', 'edit', 'pwsh', 'bash', 'relay_spawn', 'schedule_create', 'schedule_edit',
+    'terminal_open', 'terminal_send', 'univer_execute', 'subagent', 'subagent_fork', 'workflow',
+    'team_task_update', 'plugin_manager', 'present', 'create_goal', 'update_goal', 'create_worktree',
+    'job_kill', 'future_host_tool_not_inventoried']) {
+    const msg = guard({ name })
+    assert.equal(typeof msg, 'string', `未知/副作用工具必须默认拒绝: ${name}`)
+    assert.match(msg, /只读/, name)
+  }
+})
+
+test('spawn:只读例外逃生口由显式配置提供(cfg / profiles.json 口径),默认不放行', async () => {
+  const plain = makeEnv()
+  await plain.api.spawnRole({ a: { role: 'qa', prompt: 'x' }, exec: plain.exec })
+  assert.equal(typeof plain.guards[0]({ name: 'schedule_create' }), 'string', '默认不能放行例外工具')
+  assert.deepEqual(plain.warnings, [], '默认不应有例外逃生口告警')
+
+  const h = makeEnv({
+    cfg: { readonlyUnsafeAllow: ['schedule_create'] },
+    rtOver: { readonlyUnsafeAllow: () => ['schedule_list'] },
+  })
+  const res = await h.api.spawnRole({ a: { role: 'qa', prompt: 'x' }, exec: h.exec })
+  const guard = h.guards[0]
+  assert.equal(guard({ name: 'schedule_create' }), undefined, 'cfg 显式列出的工具应放行')
+  assert.equal(guard({ name: 'schedule_list' }), undefined, 'profiles.json getter 显式列出的工具应放行')
+  assert.match(guard({ name: 'write' }), /只读/, '例外不能变成整类放行')
+  assert.deepEqual(res.readonlyUnsafeAllow, ['schedule_create', 'schedule_list'])
+  assert.ok(h.warnings.some((m) => /例外|逃生口/.test(m)), '启用例外必须告警')
+  assert.ok(!h.restrictions.some((r) => r.deny.includes('schedule_create')), '例外工具不能被 restrict 再收走')
+})
+
+test('spawn:B-03 两层都失败 → 不记账 + readonlyInstall=failed;agent/created 重试成功后才记账', async () => {
+  const h = makeEnv({ toolsReady: false })
+  const res = await h.api.spawnRole({ a: { role: 'qa', prompt: '验收' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.readonly, true)
+  assert.equal(res.readonlyRestriction, false)
+  assert.equal(res.derivedGuard, false)
+  assert.equal(res.readonlyInstall, 'failed')
+  assert.equal(h.rt.readonlyApplied.has('child-1'), false, '两层都失败时不能记账')
+  assert.equal(h.expected.length, 1, '必须保留 childId/信息供 agent/created 重试')
+  assert.equal(h.expected[0].childId, 'child-1')
+  assert.equal(res.readonlyRetry.applied, false)
+  assert.equal(res.readonlyRetry.attempts, 1)
+  assert.ok(res.readonlyRetry.lastError, '失败必须带原因')
+  assert.ok(h.errors.some((m) => /只读加固/.test(m) && /child-1/.test(m)), '必须 logger.error,不能静默')
+
+  const text = h.api.tool.output.render({ role: 'qa' }, res)[0].text
+  assert.match(text, /只读加固失败/)
+  assert.match(text, /只读边界:allow-list/)
+  assert.match(text, /未知工具默认拒绝/)
+  assert.match(text, /只读重试/)
+  assert.match(text, /白名单/)
+
+  // 模拟 agent/created 重试:工具面就绪后同样的 info 再装一次必须真的执行,不能因 already 跳过。
+  h.tools.ready = true
+  const retried = h.api.applyReadonlyTo(h.child, h.expected[0].info)
+  assert.equal(retried.ok, true, JSON.stringify(retried))
+  assert.equal(h.rt.readonlyApplied.has('child-1'), true, '重试成功后必须记账')
+  assert.equal(res.readonlyRetry.applied, true, '回执里的重试状态要能反映成功')
+  assert.ok(res.readonlyRetry.attempts >= 2)
+  assert.equal(h.guards.length, 1)
+
+  const again = h.api.applyReadonlyTo(h.child, h.expected[0].info)
+  assert.equal(again.ok, true)
+  assert.equal(again.already, true)
+  assert.equal(h.guards.length, 1, '已经成功之后不重复挂 guard')
+})
+
+test('spawn:deferred 窗口保留重试信息(次数/最后错误/是否已应用)', async () => {
+  const h = makeEnv()
+  h.rt.agentsSvc = () => ({ get: () => null })
+  const res = await h.api.spawnRole({ a: { role: 'qa', prompt: 'x' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.readonlyInstall, 'deferred')
+  assert.equal(res.readonlyRetry.deferred, true)
+  assert.equal(res.readonlyRetry.attempts, 0)
+  assert.equal(res.readonlyRetry.applied, false)
+  assert.equal(h.expected.length, 1, 'deferred 必须进 pending 重试队列')
+  assert.equal(h.rt.readonlyApplied.has('child-1'), false)
+  const text = h.api.tool.output.render({ role: 'qa' }, res)[0].text
+  assert.match(text, /deferred|补装/)
+  assert.match(text, /只读边界:allow-list/)
+
+  // deferred 窗口里的重试必须累计 attempts / lastError,并与回执共享同一份状态。
+  const failed = h.api.applyReadonlyTo(h.child, h.expected[0].info)
+  assert.equal(failed.ok, false)
+  assert.ok(Number(res.readonlyRetry.attempts) >= 1, '重试次数要记录进回执状态')
+  assert.ok(res.readonlyRetry.lastError, '最后错误要记录进回执状态')
+  assert.equal(res.readonlyRetry.applied, false)
+})
+
+test('spawn:没有 logger 服务时,两层失败的原因必须进回执(不静默)', async () => {
+  const h = makeEnv({ toolsReady: false, noLogger: true })
+  const res = await h.api.spawnRole({ a: { role: 'qa', prompt: 'x' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.readonlyInstall, 'failed')
+  assert.match(res.readonlyRestrictionWhy, /restrict/)
+  assert.match(res.derivedGuardWhy, /tools service not ready/)
+  assert.match(res.readonlyRetry.lastError, /两层都失败/)
+  assert.equal(res.derivedGuard, false)
+})
+
+test('spawn:restrict 继续逐名收走已知写/派生工具(扩展新宿主工具面,不回退)', async () => {
+  const h = makeEnv()
+  await h.api.spawnRole({ a: { role: 'qa', prompt: 'x' }, exec: h.exec })
+  const denied = [...new Set(h.restrictions.flatMap((r) => (r.deny || [])))]
+  for (const name of ['write', 'edit', 'apply_patch', 'pwsh', 'bash', 'relay_spawn',
+    'schedule_create', 'schedule_edit', 'team_task_update', 'plugin_manager', 'present',
+    'create_worktree', 'job_kill', 'subagent', 'workflow']) {
+    assert.ok(denied.includes(name), `restrict 没有收走 ${name}`)
+  }
+})
+
 
 test('需求门:主会话放行留痕(bypassed),非主会话 deferred', async () => {
   const h = makeEnv({ requirement: { state: 'requirement_pending', locked: true, doc: { chars: 1 }, approval: null, digestWas: '', digestNow: '' } })
@@ -283,4 +433,24 @@ test('spawn 成功:项目级 stats.spawns 递增(不再恒 0)', async () => {
   assert.equal(res.status, 'spawned')
   assert.equal(h.slot.stats.spawns, 1)
   assert.equal(res.version, '0.0.4')
+})
+
+test('B-05:归档项目拒绝 relay_spawn(不派活、不绑定、不建任务)', async () => {
+  const h = makeEnv({ slot: { archivedAt: '2026-12-01 10:00:00' } })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
+  assert.equal(res.status, 'archived')
+  assert.equal(res.archivedAt, '2026-12-01 10:00:00')
+  assert.match(String(res.note), /归档/)
+  assert.match(String(res.note), /kickoff/)
+  assert.equal(h.calls.startActivation.length, 0, '归档后不得派出子会话')
+  assert.equal(h.bindings.length, 0, '归档后不得绑定角色')
+  assert.equal(h.calls.createTask.length, 0, '归档后不得建任务')
+})
+
+test('B-10:任务板建任务带项目标签(project=root)', async () => {
+  const h = makeEnv()
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(h.calls.createTask.length, 1)
+  assert.equal(h.calls.createTask[0].project, ROOT)
 })

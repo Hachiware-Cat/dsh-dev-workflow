@@ -82,3 +82,22 @@ test('team:updateTask 失败只回 error;summary 统计状态/ready', async () =
   assert.equal(s.ready, 1)
   assert.equal(s.tasks[0].id, 't1')
 })
+
+test('team:B-10 项目标签写在描述最前,超长截断也保留;projectOf 解析/无标签回空', async () => {
+  const { ctx, calls } = makeCtx()
+  const b = createTeamBoard({ ctx })
+  const root = 'F:/fake/project'
+  const created = await b.createTask({ id: 'main' }, {
+    project: root,
+    subject: 'x',
+    description: 'D'.repeat(20000),
+  })
+  assert.equal(created.enabled, true)
+  const desc = calls.createTask[0].description
+  assert.equal(desc.length, 16384)
+  assert.equal(desc.indexOf(`[dsh-dev-workflow:project=${root}]`), 0, '标签必须在最前,截断后仍在')
+  assert.equal(b.projectOf({ description: desc }), root)
+  assert.equal(b.projectOf({ description: '没有标签' }), '')
+  assert.equal(b.projectOf(null), '')
+  assert.equal(b.projectTag(root), `[dsh-dev-workflow:project=${root}]`)
+})

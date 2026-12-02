@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**7 个模型工具 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.0.5**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.0.6**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -44,10 +44,22 @@ relay action=status                                    # 通道 / subagent 树 /
 relay action=ledger                                    # 台账全文：插件直接写盘，失败才回全文交会话 write
 relay action=ledger sinceSeq=0                         # 增量视图：只显示 seq>0 的行（落盘仍是全量）
 relay action=arbitrate                                 # 仲裁队列默认 peek 只读；drain=true 才取（limit 默认 20，1–100）
-relay action=archive                                   # 收口：保留历史、清等待/解绑、interrupt 绑定子会话、删除任务板任务、写终态台账（并清 enteredRoles）
+relay action=archive                                   # 收口：保留历史、清等待/解绑、interrupt 绑定子会话、只删**本项目**任务、写终态台账（并清 enteredRoles）
 ```
 
 开工**不需要先建文件**：`.active`、插件记忆、已有状态文档、「选中 dsh-dev-workflow 预设」任一即可。关闭**自动激活**：`.active` 写 `off`（压过四种激活来源；状态类工具与技能随之隐身，但 `relay_spawn`/`send` 不是激活来源、仍可用）；`relay action=deactivate` 撤销开工记忆并抑制预设自动激活（跨重启生效，下次显式开工解除）。要连 `relay` 也停，得删 `.active`/状态文档或让会话离开该预设。
+
+## 0.0.6 变更（止血批次）
+
+- **状态文档读失败不再被覆盖**：`save` 读不出状态文档时回 `status:'unreadable'`，**不 build 默认模板、不写盘、不记摘要**，并拒绝同一次调用里的需求登记；`load` 读失败回 `unreadable`（不再冒充 `absent`）。摘要只在**写盘成功**后落库（写失败不再误报落盘不一致）。
+- **`.active off` 不可被静默解除**：`workflow_state_use` 在 off 时回 `rejected_off`；只有主会话/协调者显式 `force=true` 才解除（非协调者回 `rejected_force`）。`activeSuggestion` 保留 off。
+- **只读角色改 allow-list（fail-closed）**：白名单外（含宿主未来新增的 `schedule_*`/`team_task_*`/`univer_*`/`terminal_*`）一律拒绝；加固两层都失败时**不记账**、回执 `readonlyInstall:'failed'`，并在 `agent/created` 与每次工具执行前重试。例外逃生口 `readonlyUnsafeAllow`（插件配置或 `profiles.json` 顶层）默认空，启用时有告警。
+- **`api_contract template` 不再覆盖手写 spec**：目标已存在回 `status:'exists'`；`force=true` 先备份到 `docs/api/.backup/<name>.<ts>` 再覆盖，备份失败则 `backup_failed` 不覆盖。只读判定抛错按只读处理。
+- **归档后不能派活**：`relay_spawn` 回 `status:'archived'`（不派活/不绑定/不建任务），重开必须 `kickoff`。
+- **kickoff 全失败不改状态**：没有任何角色成功（`failed` 或全 `deferred`）时回 `failed`/`deferred`，不清归档标记、不激活、不写初始状态文档、不落盘。
+- **任务板按项目隔离**：建任务把 `project=<项目根>` 写进描述开头；`archive`/`deactivate` 只删本项目任务，别的项目跳过，无标签旧任务保守不删并告警（`tasksKeptUntagged`/`tasksKeptOtherProject`）。
+- **需求 marker 不丢**：需求文档被挪走/读不出时保留 `req-approval` 机读标记（登记未变），不再抹掉可自愈凭据。
+- **宿主检查器**：支持 `--app <path>` / `--app=<path>`（缺值 exit 2）、`--require`（缺 asar/宿主源/预设 exit 2，不再 `[SKIP]`+0），补 `exports` 子路径检查（含 `list-agents` 历史事故点），`yaml` 缺依赖给修复提示。
 
 ## 0.0.5 变更
 
@@ -71,12 +83,12 @@ relay action=archive                                   # 收口：保留历史�
 | 工具 | 作用 |
 |---|---|
 | `relay` | 互呼编排：12 个 action，含 `kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup` |
-| `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force`/`profile` 仍仅协调者/主会话 |
+| `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force`/`profile` 仍仅协调者/主会话；归档项目回 `status:'archived'` |
 | `workflow_state_status` | 激活门/档案/待办/契约/需求门；带 `persistCheck` 落盘对账与 `.active` 告警 |
 | `workflow_state_load` | 读回状态文档（分节解析 + 头尾各 1024 字摘要，`summaryElided`/`summaryTotal`） |
 | `workflow_state_save` | 渲染状态文档并**插件直写**（`written:true`；失败才回 `documentText`+`writeError`），回执带 `documentSha256`/`bytes` |
 | `workflow_state_use` | 多流程并行：切到 `流程状态-<需求名>.md`，并直写 `.active`（不带 BEGIN/END 标记） |
-| `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`template` 也由插件直写（只读角色不代写，回全文） |
+| `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`template` 由插件直写但**目标已存在默认拒绝**（`force=true` 先备份到 `docs/api/.backup/` 再覆盖；只读角色不代写） |
 
 ## 档案（3 份内置 + 自定义）
 
@@ -103,7 +115,7 @@ relay action=archive                                   # 收口：保留历史�
 - **环境事实按平台注入**：`ENV_NOTES` 分 win32/posix 两套，`feature` 按 `process.platform` 选；Windows 的 PowerShell 5.1/GBK 事实不会注入到 macOS/Linux 角色。
 - **插件会直接写工作区**：状态文档/台账/契约模板/`.active`/kickoff 初始状态文档都由插件按 `sandboxPolicy.resolve({session})` + `fs.writeText` 落盘（仅限项目根之内）；失败才回落「插件回全文 → 会话 `write`」，回执带 `written:false`/`writeError`/`documentText`，只读角色调用不代写（`READONLY_CALLER`）。
 - **需求确认门**：`kickoff`/`relay_spawn` 在生产角色**首次入场**处按需求文档（默认 `docs/workflow/项目经理.md`）**原始字节** SHA256 拦截（GBK 文档改内容也会漂移；读不出单列 `doc_unreadable`）；文档一改，「用户已确认」自动作废。登记只收主会话（`workflow_state_save requirementApproval={by:"user"}`）；被拦是 `deferred` 不是失败。四条出路：主会话登记 / `.active` 写 `approval=skip` / `requirementApproval:"track"|"off"` / 角色档案 `awaitRequirement:false`。`archive`/`deactivate` 清 `enteredRoles`，重开时生产角色重新受约束。
-- **只读角色**是「不直接持有写工具」而非沙箱：逐名 `restrict({deny})` 收走写/派生工具（含 `subagent_fork`/`terminal_*`/`univer_*`/`relay_spawn`），再挂 agent 级 `guard`，最后执行期校验（`readonly_denied`）——三层各自在回执自证；身份表独立于可清绑定，解绑后不 fail-open。
+- **只读角色**是「allow-list + 不直接持有写工具」而非沙箱：先在子 agent 作用域逐名 `restrict({deny})` 收走已知写/派生工具，再挂 **agent 级 `guard`**（白名单外的任何工具名一律拒绝，含宿主未来新增工具），最后执行期校验（`readonly_denied`/`READONLY_NOT_READY`）——三层各自在回执自证；加固两层都失败不记账并持续重试。逃生口 `readonlyUnsafeAllow` 默认空、需用户显式配置。身份表独立于可清绑定，解绑后不 fail-open。
 - **单等待位**：一个角色同时只等一个人；已在等时互呼只送达不进等待图（`busyMerged` 计数），用 `relay action=release from=<角色>` 或超时释放。
 - **回复投递失败不丢等待边（F-03）**：只有投递成功才闭合等待；失败/熔断时原边保留，回执带 `replyWaitPreserved` 与 `nextActions`。
 - **落盘对账（M1）**：`save` 回执带**正文**指纹（不含 BEGIN/END），`status` 回执 `persistCheck:{match,expected,actual,...}` 对账——一致 `true`、漂移 `false`、无记录 `null`（不冒充一致）；`status` 只读不写盘；超时等待也可用 `relay action=cleanup` 显式释放，`inactive` 不自动释放。`.active` 无法识别的行给 `gateWarnings`/`gateWarn` 告警（拼错仍按"文件存在"计）。
@@ -121,7 +133,8 @@ relay action=archive                                   # 收口：保留历史�
 
 ```powershell
 node scripts/check-host-contract.mjs                 # 默认取运行中的宿主（由 DSH_INSTALL_DIR 推导），其次安装目录
-node scripts/check-host-contract.mjs --app=<asar>    # 或显式指定宿主 app.asar
+node scripts/check-host-contract.mjs --app <asar>    # 或显式指定宿主 app.asar（也支持 --app=<asar>）
+node scripts/check-host-contract.mjs --require       # 门禁模式：缺 asar/宿主源/预设 → exit 2（CI/发布用）
 ```
 
 它会逐行比对宿主内置的 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`、检查快照引用的包在宿主里是否都存在；并从宿主源里静态核对 `@deepseek-ai/dsh-subagent` 的 `SubagentStartRequest` 是否仍把 `parent`/`prompt` 放顶层、`@deepseek-ai/dsh-agent-team` 是否仍是任务板（不是旧 mailbox）。包声明了 `engines.dsh` 时还会核对宿主版本（本包已不声明，故跳过）。**任何一行导入失败都会让整条预设判 broken**：设置/新建会话里那张卡片会打「加载失败」并显示原因，选中它也起不了会话。上一版快照（按 0.2.1-rc.3 对齐）的「加载失败」就是 `@deepseek-ai/dsh-tool-subagent-control/list-agents` 这个子路径在 0.2.2 被删除导致的。

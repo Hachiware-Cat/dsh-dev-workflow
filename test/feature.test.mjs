@@ -30,6 +30,7 @@ import {
   validateConfig,
   AGENT_PRESET_PROJECTION_KEY,
 } from '../lib/feature.js'
+import { VERSION } from '../lib/constants.js'
 
 /* ── readMaybe ───────────────────────────────────────────────────────────── */
 
@@ -299,7 +300,7 @@ test('apply: rc.3 冒烟 —— 注册 7 个工具、5 个事件监听、ready �
     assert.ok(names.includes(ev), `缺少监听 ${ev}`)
   }
   const ready = logs.info.find((m) => m.includes('ready')) || ''
-  assert.match(ready, /v0\.0\.5/)
+  assert.match(ready, new RegExp(`v${VERSION.replace(/\./g, '\\.')}`), 'ready 日志版本必须等于 constants.VERSION')
   assert.match(ready, /通道=/)
 })
 

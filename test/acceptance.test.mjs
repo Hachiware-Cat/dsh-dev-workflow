@@ -237,9 +237,13 @@ test('P1-13 独立:--profile 裸名落 $DSH_HOME/profiles,同源目录判据可�
 })
 
 // ── P1-14：打包元数据（不声明版本号/engines + test 入口） ───────────────────
-test('P1-14 独立:版本 0.0.5/不声明 engines.dsh、test 入口可指、依赖未新增', () => {
+test('P1-14 独立:package.json 版本与 constants.VERSION 一致、不声明 engines.dsh、test 入口可指、依赖未新增', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.0.5', '0.0.5 发布版本号')
+  const constants = fs.readFileSync(path.join(ROOT, 'lib/constants.js'), 'utf8')
+  const m = /export const VERSION = '([^']+)'/.exec(constants)
+  assert.ok(m, 'constants.js 必须声明 VERSION')
+  assert.equal(pkg.version, m[1], 'package.json 版本必须与 constants.VERSION 一致')
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/, '发布版本号')
   assert.equal(Object.hasOwn(pkg, 'engines'), false, '按用户要求删掉 engines 门禁')
   assert.match(pkg.scripts.test, /run-tests\.mjs/)
   assert.ok(fs.existsSync(path.join(ROOT, 'scripts/run-tests.mjs')), 'scripts.test 指向的文件必须真实存在')

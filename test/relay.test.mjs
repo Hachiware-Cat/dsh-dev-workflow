@@ -968,15 +968,38 @@ test('from===to 硬拦:self_send,不动等待图也不落台账', async () => {
 
 
 
-test('kickoff 全员派失败:status=spawn_failed,不再谎报 ok', async () => {
+test('B-09 kickoff 全员派失败:status=failed,不激活/不清归档/不写文档', async () => {
   const h = build()
   try {
+    let markActiveCalls = 0
+    h.rt.markActive = () => { markActiveCalls += 1; return true }
+    h.slot.archivedAt = '2026-01-01 00:00:00'
+    const savesBefore = h.saveCalls.count
     h.rt.spawn = async () => ({ status: 'error', note: 'startActivation TypeError' })
     const res = await call(h, { action: 'kickoff', goal: 'x' })
-    assert.equal(res.status, 'spawn_failed')
+    assert.equal(res.status, 'failed')
     assert.equal(res.spawned.length, 0)
     assert.equal(res.failed.length, 3)
-    assert.match(String(res.note), /未能派出任何角色/)
+    assert.match(String(res.note), /没有任何角色成功/)
+    assert.equal(h.slot.archivedAt, '2026-01-01 00:00:00', '全失败不得清归档标记')
+    assert.equal(markActiveCalls, 0, '全失败不得激活')
+    assert.equal(h.saveCalls.count, savesBefore, '全失败不得落盘')
+  } finally { h.cleanup() }
+})
+
+test('B-09 kickoff 全部被需求门拦下:status=deferred,不激活/不写文档', async () => {
+  const h = build()
+  try {
+    let markActiveCalls = 0
+    h.rt.markActive = () => { markActiveCalls += 1; return true }
+    const savesBefore = h.saveCalls.count
+    h.rt.spawn = async () => ({ status: 'deferred', requirement: { state: 'unregistered' } })
+    const res = await call(h, { action: 'kickoff', goal: 'x' })
+    assert.equal(res.status, 'deferred')
+    assert.equal(res.deferred.length, 3)
+    assert.match(String(res.note), /需求确认门/)
+    assert.equal(markActiveCalls, 0)
+    assert.equal(h.saveCalls.count, savesBefore)
   } finally { h.cleanup() }
 })
 
@@ -1021,12 +1044,19 @@ test('dispatch:kickoff 与普通角色 spawn 只给协调者/主会话', async (
   } finally { h.cleanup() }
 })
 
-test('archive:停绑定子会话 + 删除任务板任务', async () => {
+test('B-10 archive:停绑定子会话 + 只删本项目任务(带项目标签)', async () => {
   const dropped = []
   const board = {
     enabled: () => true,
     summary: () => ({ enabled: true, total: 2, pending: 2, inProgress: 0, completed: 0, ready: 2, tasks: [] }),
-    list: () => [{ id: 't1', revision: 1, status: 'pending' }, { id: 't2', revision: 1, status: 'in_progress' }],
+    list: () => [
+      { id: 't1', revision: 1, status: 'pending', description: `[dsh-dev-workflow:project=${ROOT}] a` },
+      { id: 't2', revision: 1, status: 'in_progress', description: `[dsh-dev-workflow:project=${ROOT}] b` },
+    ],
+    projectOf(task) {
+      const m = /\[dsh-dev-workflow:project=([^\]]*)\]/.exec(String((task && task.description) || ''))
+      return m ? m[1] : ''
+    },
     async drop(rootAgent, task) { dropped.push(String(task.id)); return true },
   }
   const h = build({ teamBoard: board })
@@ -1038,6 +1068,38 @@ test('archive:停绑定子会话 + 删除任务板任务', async () => {
     assert.equal(h.subCalls.interrupt.length, 3)
     assert.equal(res.tasksDeleted, 2)
     assert.deepEqual(dropped, ['t1', 't2'])
+    assert.equal(res.tasksKeptOtherProject, undefined)
+    assert.equal(res.tasksKeptUntagged, undefined)
     assert.equal(h.slot.archivedAt !== '', true)
+  } finally { h.cleanup() }
+})
+
+test('B-10 archive 跨项目:只删本项目任务;其它项目/无标签旧任务保留并告警', async () => {
+  const dropped = []
+  const other = 'F:/fake/other'
+  const board = {
+    enabled: () => true,
+    summary: () => ({ enabled: true, total: 3, pending: 3, inProgress: 0, completed: 0, ready: 3, tasks: [] }),
+    list: () => [
+      { id: 'a1', revision: 1, status: 'pending', description: `[dsh-dev-workflow:project=${ROOT}] 本项目` },
+      { id: 'b1', revision: 1, status: 'pending', description: `[dsh-dev-workflow:project=${other}] 另一个项目` },
+      { id: 'u1', revision: 1, status: 'pending' },
+    ],
+    projectOf(task) {
+      const m = /\[dsh-dev-workflow:project=([^\]]*)\]/.exec(String((task && task.description) || ''))
+      return m ? m[1] : ''
+    },
+    async drop(rootAgent, task) { dropped.push(String(task.id)); return true },
+  }
+  const h = build({ teamBoard: board })
+  try {
+    seedTeamSlot(h)
+    const res = await call(h, { action: 'archive' })
+    assert.equal(res.status, 'ok')
+    assert.deepEqual(dropped, ['a1'], '只删本项目任务')
+    assert.equal(res.tasksDeleted, 1)
+    assert.deepEqual(res.tasksKeptOtherProject, ['b1'])
+    assert.deepEqual(res.tasksKeptUntagged, ['u1'])
+    assert.match(String(res.note), /保守.*未删除/)
   } finally { h.cleanup() }
 })

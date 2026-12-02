@@ -93,8 +93,8 @@ const baseStateDoc = [
   '',
 ].join('\n')
 
-test('activeSuggestion:保留注释/未知键/profile/approval,清掉 off 与旧 stateName', () => {
-  const cur = ['# 这是注释', 'off', 'profile=mini', 'approval=skip', 'stateName=old', 'custom=1'].join('\n')
+test('activeSuggestion:保留注释/未知键/profile/approval,换掉旧 stateName', () => {
+  const cur = ['# 这是注释', 'profile=mini', 'approval=skip', 'stateName=old', 'custom=1'].join('\n')
   const out = activeSuggestion(cur, 'newflow')
   assert.equal(out.split('\n')[0], 'active')
   assert.match(out, /^# 这是注释$/m)
@@ -103,7 +103,18 @@ test('activeSuggestion:保留注释/未知键/profile/approval,清掉 off 与旧
   assert.match(out, /^custom=1$/m)
   assert.match(out, /^stateName=newflow$/m)
   assert.equal(/stateName=old/.test(out), false)
-  assert.equal(/^off$/m.test(out), false)
+})
+
+test('B-02: activeSuggestion 遇到 off 保留 off,绝不静默改成 active', () => {
+  const out = activeSuggestion('off\nprofile=mini\nstateName=old\n', 'newflow')
+  assert.match(out, /^off$/m)
+  assert.equal(/^active$/m.test(out), false)
+  assert.match(out, /^profile=mini$/m)
+  assert.match(out, /^stateName=newflow$/m)
+  // 显式解除(仅 use force 走这里)才换成 active
+  const forced = activeSuggestion('off\nprofile=mini\n', 'newflow', { clearOff: true })
+  assert.match(forced, /^active$/m)
+  assert.equal(/^off$/m.test(forced), false)
 })
 
 test('workflow_state_use:重写 .active 时保留既有其它行', async () => {
@@ -279,29 +290,41 @@ test('D1: 未激活项目也带 gateWarn(空数组),回执形状稳定', async (
 
 // ── M1:落盘对账 ─────────────────────────────────────────────────────────────
 
-test('M1: save 回执带 documentSha256/bytes(对 documentText 整串),并把引用记进项目槽', async () => {
+test('M1: save 成功写盘后才把摘要记进项目槽(写失败不记 —— B-12)', async () => {
   const { rt, slot } = makeRt({})
+  let writtenText = ''
+  rt.writeWorkspace = async (root, rel, text) => { writtenText = text; return { ok: true, bytes: Buffer.byteLength(text) } }
   const tools = createStateTools({ rt })
   const res = await tools.saveTool.execute({ root: '/proj', role: 'arch', nextStep: '④ 质检员' }, {})
-  assert.equal(res.status, 'rendered')
-  assert.doesNotMatch(String(res.documentText), /BEGIN 流程状态/)
-  assert.equal(res.documentSha256, sha256Hex(res.documentText))
-  assert.equal(res.bytes, Buffer.byteLength(String(res.documentText), 'utf8'))
+  assert.equal(res.status, 'written')
+  assert.doesNotMatch(writtenText, /BEGIN 流程状态/)
+  assert.equal(res.documentSha256, sha256Hex(writtenText))
+  assert.equal(res.bytes, Buffer.byteLength(writtenText, 'utf8'))
   assert.ok(Number(res.bytes) > 0)
   assert.deepEqual(Object.keys(slot.lastSaveDigest).sort(), ['at', 'bytes', 'relPath', 'sha256'])
   assert.equal(slot.lastSaveDigest.sha256, res.documentSha256)
   assert.equal(slot.lastSaveDigest.bytes, res.bytes)
   assert.equal(slot.lastSaveDigest.relPath, STATE_REL)
   assert.match(String(slot.lastSaveDigest.at), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+
+  // 同一个槽上的写失败不得覆盖已经记录的成功摘要
+  const before = JSON.stringify(slot.lastSaveDigest)
+  rt.writeWorkspace = async () => ({ ok: false, code: 'EPERM', reason: 'denied' })
+  const failed = await tools.saveTool.execute({ root: '/proj', role: 'be' }, {})
+  assert.equal(failed.written, false)
+  assert.equal(JSON.stringify(slot.lastSaveDigest), before)
 })
 
 test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺失 match=false 且给 reason', async () => {
   const { rt, files } = makeRt({})
+  let savedText = ''
+  rt.writeWorkspace = async (root, rel, text) => { savedText = text; return { ok: true, bytes: Buffer.byteLength(text) } }
   const tools = createStateTools({ rt })
   const save = await tools.saveTool.execute({ root: '/proj', role: 'arch' }, {})
+  assert.equal(save.written, true)
 
-  // ① 会话把回执全文 write 落盘 → 一致
-  files[STATE_REL] = save.documentText
+  // ① 插件写盘成功且磁盘内容就是它写的那份 → 一致
+  files[STATE_REL] = savedText
   const st = await tools.statusTool.execute({ root: '/proj' }, {})
   const pc = st.persistCheck
   assert.equal(pc.match, true)
@@ -312,7 +335,7 @@ test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺
   assert.match(tools.renderState(st)[0].text, /落盘对账:✓/)
 
   // ② 文件被追加 → 漂移
-  files[STATE_REL] = `${save.documentText}\n<!-- drift -->\n`
+  files[STATE_REL] = `${savedText}\n<!-- drift -->\n`
   const st2 = await tools.statusTool.execute({ root: '/proj' }, {})
   assert.equal(st2.persistCheck.match, false)
   assert.equal(st2.persistCheck.expected, save.documentSha256)
@@ -331,22 +354,26 @@ test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺
 
 test('M1: status 对账只读 —— 不触发 save()(F-16b 不被破坏)', async () => {
   const { rt, files } = makeRt({})
+  let savedText = ''
+  rt.writeWorkspace = async (root, rel, text) => { savedText = text; return { ok: true } }
   const tools = createStateTools({ rt })
   const save = await tools.saveTool.execute({ root: '/proj', role: 'arch' }, {})
-  files[STATE_REL] = save.documentText
+  files[STATE_REL] = savedText
   let saves = 0
   rt.save = () => { saves += 1; return true }
   await tools.statusTool.execute({ root: '/proj' }, {})
-  files[STATE_REL] = `${save.documentText}\ndrift\n`
+  files[STATE_REL] = `${savedText}\ndrift\n`
   await tools.statusTool.execute({ root: '/proj' }, {})
   assert.equal(saves, 0, 'status 对账是只读的,不得写盘')
 })
 
 test('M1: 跨重载(save → 新实例 normalizeSlot 重载槽)→ status 仍能对账', async () => {
   const first = makeRt({})
+  let savedText = ''
+  first.rt.writeWorkspace = async (root, rel, text) => { savedText = text; return { ok: true } }
   const tools1 = createStateTools({ rt: first.rt })
   const save = await tools1.saveTool.execute({ root: '/proj', role: 'arch', nextStep: 'x' }, {})
-  first.files[STATE_REL] = save.documentText
+  first.files[STATE_REL] = savedText
 
   // 模拟落盘后重启:槽从 state.json 还原并过 normalizeSlot
   const persisted = JSON.parse(JSON.stringify(first.slot))
@@ -441,4 +468,124 @@ test('save:默认模板待办未覆盖时提示 todos 是整段覆盖;传空数�
   const cleared = await tools.saveTool.execute({ root: '/proj', todos: [] }, {})
   assert.equal(cleared.todoOpen, 0)
   assert.equal(cleared.todoNote, undefined)
+})
+
+// ── WP-01 状态落盘安全(B-01 / B-12 / B-13 / B-14 / B-26) ───────────────────
+
+test('B-01: 状态文档读不出 → save 拒绝覆盖(不建默认模板、不写盘、不记摘要)', async () => {
+  const { rt, slot } = makeRt({
+    files: { [ACTIVE_REL]: 'active\n' },
+    errors: { [STATE_REL]: 'EBUSY: resource busy' },
+  })
+  const writes = []
+  rt.writeWorkspace = async (root, rel, text) => { writes.push({ rel, text }); return { ok: true } }
+  const tools = createStateTools({ rt })
+  const res = await tools.saveTool.execute({
+    root: '/proj', role: 'pm', nextStep: 'x', requirementApproval: { by: 'user', note: '用户确认' },
+  }, {})
+  assert.equal(res.status, 'unreadable')
+  assert.equal(res.written, false)
+  assert.equal(res.documentText, undefined, '读不出时不得回默认模板让会话去覆盖')
+  assert.match(String(res.note), /读不出|读取失败/)
+  assert.equal(writes.length, 0, '读不出时不得写盘')
+  assert.equal(slot.lastSaveDigest, undefined, '读不出时不得记摘要')
+  assert.equal(res.requirementApproval.ok, false)
+  assert.equal(res.requirementApproval.reason, 'state_unreadable')
+})
+
+test('B-14: load 状态文档读不出 → status=unreadable(不冒充 absent)', async () => {
+  const { rt } = makeRt({
+    files: { [ACTIVE_REL]: 'active\n' },
+    errors: { [STATE_REL]: 'EACCES: permission denied' },
+  })
+  const tools = createStateTools({ rt })
+  const res = await tools.loadTool.execute({ root: '/proj' }, {})
+  assert.equal(res.status, 'unreadable')
+  assert.match(String(res.note), /读不出|读取失败/)
+  assert.equal(res.progress, undefined)
+})
+
+test('B-13: 需求文档被挪走 → 已登记小节保留机读 marker(登记未变)', async () => {
+  const digest = 'b'.repeat(64)
+  const marker = `<!-- dsh-dev-workflow:req-approval {"digest":"${digest}","by":"user","at":"2026-01-01 00:00:00"} -->`
+  const doc = `# 流程状态\n\n## 需求确认\n- ✅ 已登记:by=user\n${marker}\n\n## 当前进度\n- x\n`
+  const { rt, slot } = makeRt({ files: { [STATE_REL]: doc, [ACTIVE_REL]: 'active\n' } })
+  slot.requirement = { digest, by: 'user', at: '2026-01-01 00:00:00', docPath: REQ_REL, note: '用户确认' }
+  const written = []
+  rt.writeWorkspace = async (root, rel, text) => { written.push({ rel, text }); return { ok: true } }
+  const tools = createStateTools({ rt })
+  const res = await tools.saveTool.execute({ root: '/proj', role: 'pm' }, {})
+  assert.equal(res.written, true)
+  const text = written.find((w) => w.rel === STATE_REL).text
+  assert.match(text, /req-approval/, '机读 marker 必须保留(否则换机/丢槽后无法自愈)')
+  assert.match(text, /登记未变|读不到/)
+  assert.match(String(res.requirementView), /文档读不到|登记/)
+})
+
+test('B-26: save 回执 progress 按 LIMITS.sectionChars 截断', async () => {
+  const long = 'C'.repeat(2000)
+  const doc = `# 流程状态\n\n## 当前进度\n${long}\n\n## 待办\n- [ ] x\n`
+  const { rt } = makeRt({ files: { [STATE_REL]: doc, [ACTIVE_REL]: 'active\n' } })
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const res = await tools.saveTool.execute({ root: '/proj' }, {})
+  assert.equal(res.progressClipped, true)
+  assert.equal([...res.progress].length, LIMITS.sectionChars)
+  assert.equal(res.progressTotal, 2000)
+  assert.match(tools.renderState(res)[0].text, /已截断/)
+})
+
+// ── WP-02 .active 优先级(B-02 / B-30) ──────────────────────────────────────
+
+test('B-02: `.active` off 时 use 拒绝(不写盘);force 才解除并红字说明', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'off\nprofile=mini\nstateName=old\n' } })
+  const writes = []
+  rt.writeWorkspace = async (root, rel, text) => { writes.push({ rel, text }); return { ok: true } }
+  const tools = createStateTools({ rt })
+  const res = await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
+  assert.equal(res.status, 'rejected_off')
+  assert.equal(res.written, false)
+  assert.equal(writes.length, 0)
+  assert.match(String(res.note), /kickoff|force/)
+
+  const forced = await tools.useTool.execute({ root: '/proj', stateName: 'A', force: true }, {})
+  assert.equal(forced.status, 'ok')
+  assert.equal(forced.written, true)
+  assert.match(String(forced.note), /已解除用户停工/)
+  const t = writes[0].text
+  assert.doesNotMatch(t, /^off$/m)
+  assert.match(t, /^active$/m)
+  assert.match(t, /^profile=mini$/m)
+  assert.match(t, /^stateName=A$/m)
+  assert.doesNotMatch(String(forced.note), /activate \+/)
+})
+
+test('B-02: force 只有主会话/协调者能用,普通角色子会话被拒', async () => {
+  const off = { files: { [ACTIVE_REL]: 'off\n' } }
+  const asChild = (role) => {
+    const { rt } = makeRt(off)
+    rt.roles.roleSlotOfAgent = () => ({ role, root: '/proj' })
+    rt.parentOf = () => 'parent'
+    const writes = []
+    rt.writeWorkspace = async () => { writes.push(1); return { ok: true } }
+    return { rt, writes }
+  }
+  const be = asChild('be')
+  const denied = await createStateTools({ rt: be.rt }).useTool.execute({ root: '/proj', stateName: 'A', force: true }, {})
+  assert.equal(denied.status, 'rejected_force')
+  assert.equal(be.writes.length, 0)
+
+  const pm = asChild('pm')
+  const allowed = await createStateTools({ rt: pm.rt }).useTool.execute({ root: '/proj', stateName: 'A', force: true }, {})
+  assert.equal(allowed.status, 'ok')
+  assert.equal(pm.writes.length, 1)
+})
+
+test('B-30: use 成功文案写的是 active(不是 activate)', async () => {
+  const { rt } = makeRt({})
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const res = await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
+  assert.match(String(res.note), /active \+ stateName/)
+  assert.doesNotMatch(String(res.note), /activate/)
 })

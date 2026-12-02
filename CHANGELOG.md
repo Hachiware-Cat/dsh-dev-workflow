@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.0.6 (2026-12-02) — 止血:数据安全 / 只读 fail-closed / 归档 / 检查器
+
+> 对应修复路线 WP-00~WP-06(0.0.6 止血批)。**这一版只修"会丢数据/会被绕过/会误导人",不改流程默认值。**
+
+### 破坏性变更(行为收紧)
+
+- **只读角色改 allow-list(fail-closed)**:只保留 `READONLY_ALLOW` 白名单内的只读工具;白名单外(含宿主未来新增的 `schedule_*`、`team_task_*`、`univer_*`、`terminal_*` 等)一律拒绝。逃生口 `readonlyUnsafeAllow`(插件配置或 `~/.dsh/dsh-dev-workflow/profiles.json` 顶层)默认空,启用时启动告警并在回执标注"用户显式承担风险"。
+- **`.active off` 不再能被 `workflow_state_use` 静默抹掉**:off 时 `use` 回 `rejected_off`;只有主会话/协调者显式 `force=true` 才解除(回执红字"已解除用户停工",非协调者回 `rejected_force`)。`activeSuggestion` 生成建议时保留 off。
+- **`api_contract action=template` 不再无条件覆盖**:目标已存在时默认回 `status:'exists'` + 出路;`force=true` 先备份到 `docs/api/.backup/<name>.<时间戳>`,备份失败则 `backup_failed` 且不覆盖。只读调用者不代写。
+- **归档项目拒绝 `relay_spawn`**:回 `status:'archived'`,不派活/不绑定/不建任务;重开必须走 `kickoff`。
+- **`kickoff` 全失败不改状态**:没有任何角色成功(派活失败或被需求门全拦)时回 `failed`/`deferred`,不再清归档标记、不再 `markActive`、不再写初始状态文档、不再落盘。
+- **任务板按项目打标**:建任务时把 `project=<项目根>` 写进 description 开头;`archive`/`deactivate` 只删**本项目**的任务,其它项目跳过,旧任务没有标签时保守不删并告警(`tasksKeptUntagged`/`tasksKeptOtherProject`)。
+
+### 修复
+
+- **B-01 状态文档读失败不得覆盖**:`workflow_state_save` 先判读失败(`unreadable`),直接回 `status:'unreadable'` + `writeError`,不 build 默认模板、不写盘、不记摘要;同一次调用里的 `requirementApproval` 也明确拒绝(`state_unreadable`),不留半截凭据。
+- **B-12 摘要只在写盘成功后落库**:`lastSaveDigest` 从"写盘前"移到 `writeWorkspace.ok === true` 之后;写失败不再污染 status 的落盘对账。
+- **B-13 需求 marker 不丢**:需求文档被挪走/读不出时,「需求确认」小节保留 `<!-- dsh-dev-workflow:req-approval … -->` 机读 marker,文案改为"登记仍在/登记未变",不再抹掉可自愈凭据。
+- **B-14 load 读失败不再冒充 absent**:回 `status:'unreadable'`,避免调用方用默认模板重建。
+- **B-26 save 回执 progress 截断**:按 `LIMITS.sectionChars`(1200 码点)截断并标注总量。
+- **B-03 只读加固失败不记账**:只有 `restrict.ok || guard.ok` 才进 `readonlyApplied`;两层都失败时 `logger.error` + 回执 `readonlyInstall:'failed'`,保留重试窗口(agent/created、每次 tools/execute 前重试,成功才移除;失败累计 attempts/lastError)。
+- **A-05 api_contract 只读判定 fail-closed**:`callerReadonly` 抛错按只读处理,不再继续写模板。
+- **B-30 文案**:`use` 回执把 `activate` 改为 `active`。
+- **B-11/P-01 宿主检查器**:`--app <path>` 与 `--app=<path>` 都支持(缺值 exit 2,不吞下一参数);`--require` 下缺 asar/宿主源/预设 exit 2(不再 `[SKIP]`+0);补宿主 `exports` 子路径检查(含 `list-agents` 历史事故点);`import('yaml')` 失败给修复提示而非裸栈。
+
+### 测试
+
+- 新增回归:`state-tools`(B-01/B-12/B-13/B-14/B-26/B-02/B-30)、`api-template`(B-06/A-05,新建)、`relay`(B-09 kickoff 失败/全 defer、B-10 跨项目任务)、`spawn`(B-05 归档、B-10 项目标签)、`team`(项目标签)、`constants`/`readonly`(allow-list、失败重试、例外逃生口)、`checker-args`(参数/退出码/子路径,新建)。
+- 全量 **326 项测试通过**(0 fail / 0 skip);`node scripts/check-host-contract.mjs` 与 `--require` 均 `结果: OK(0 项告警)`、exit 0。
+
 ## 0.0.5 (2026-12-01) — 协作收口、只读 status 与权限收紧
 
 ### 修复
