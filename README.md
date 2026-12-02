@@ -2,10 +2,10 @@
 
 > 把「多个 AI 角色协作做一个软件项目」从**靠模型自觉转述**变成**由插件保证送达**。
 
-DSH（DeepSeek Harness）插件：**7 个模型工具 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。
+DSH（DeepSeek Harness）插件：**8 个模型工具 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.0.7**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.1.0-alpha**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -49,6 +49,13 @@ relay action=archive                                   # 收口：保留历史�
 
 开工**不需要先建文件**：`.active`、插件记忆、已有状态文档、「选中 dsh-dev-workflow 预设」任一即可。关闭**自动激活**：`.active` 写 `off`（压过四种激活来源；状态类工具与技能随之隐身，但 `relay_spawn`/`send` 不是激活来源、仍可用）；`relay action=deactivate` 撤销开工记忆并抑制预设自动激活（跨重启生效，下次显式开工解除）。要连 `relay` 也停，得删 `.active`/状态文档或让会话离开该预设。
 
+## 0.1.0-alpha 变更（流程/需求门/阶段）
+
+- **独立审批工具 `workflow_state_approve`（D-7）**：登记「用户已确认需求最终稿」不再只是 `save` 的旁参数。默认要求登记前 30 分钟内主会话调用过 `ask_user_question`；没有证据回 `evidence_required`，确需自证要显式 `selfCertified=true`（回执/台账红字）；`track` 档无证据放行但标红。只有主会话能调。
+- **机器可读阶段（F-04）**：`workflow_state_save phase=pm|arch|be|fe|qa|done` 在状态文档头部写 `dsh-dev-workflow:phase` marker；`status`/`load` 读回 `phase/phaseAt/phaseNext`，render 显示「阶段:arch → 建议下一位 @be」。非法 phase 不覆盖旧 marker，只回执点名。
+- **D-1/D-6 正式生效**：`kickoff` 默认只派协调者（`roles=["all"]` 才全派）；主会话派未确认生产角色默认 `bypass_required`，显式 `bypass=true` 才放行（回执/台账红字）。
+- **QA 静态审查（D-2）**：QA 人设/文档不再承诺「独立跑测试/通过率/独立复算」；测试证据由 @be 交原始输出。
+
 ## 0.0.7 变更（协作语义批次）
 
 - **主会话身份**：主会话发消息省略 `from` **一律记 `(主会话)`**，不再冒充协调者；显式 `from=<角色>` 才是代记账，且**不建立被代角色的等待边**（回执 `delegatedByMain`）。
@@ -90,7 +97,7 @@ relay action=archive                                   # 收口：保留历史�
 - **技能**：24 份；激活/切档/显式 profile 派角色时主动让技能目录缓存失效，不再出现「已激活但目录还是旧空集」。
 - **安装验证**：`check-host-contract` 查预设行、包存在与 `subagent`/`agentTeams` 的 API 形状，但**不跑真实会话**——升级 DSH 后仍必须做真实冒烟（`providers` + `relay_spawn role=pm`）。
 
-## 七个工具
+## 八个工具
 
 | 工具 | 作用 |
 |---|---|
@@ -98,7 +105,8 @@ relay action=archive                                   # 收口：保留历史�
 | `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force` 仅协调者/主会话；`profile=` **默认单次不落盘**（要固定传 `setProfile=true`）；归档项目回 `status:'archived'` |
 | `workflow_state_status` | 激活门/档案/待办/契约/需求门；带 `persistCheck` 落盘对账与 `.active` 告警 |
 | `workflow_state_load` | 读回状态文档（分节解析 + 头尾各 1024 字摘要，`summaryElided`/`summaryTotal`） |
-| `workflow_state_save` | 渲染状态文档并**插件直写**（`written:true`；失败才回 `documentText`+`writeError`），回执带 `documentSha256`/`bytes` |
+| `workflow_state_save` | 渲染状态文档并**插件直写**（`written:true`；失败才回 `documentText`+`writeError`），回执带 `documentSha256`/`bytes`；`phase=` 写机器可读阶段 |
+| `workflow_state_approve` | **独立审批入口**：登记「用户已确认需求最终稿」；默认要求 `ask_user_question` 证据，无证据须显式 `selfCertified=true`（红字）；钉需求文档字节指纹 |
 | `workflow_state_use` | 多流程并行：切到 `流程状态-<需求名>.md`，并直写 `.active`（不带 BEGIN/END 标记） |
 | `api_contract` | 契约 `guide`/`template`/`lint`/`checklist`/`status`；`template` 由插件直写但**目标已存在默认拒绝**（`force=true` 先备份到 `docs/api/.backup/` 再覆盖；只读角色不代写） |
 
@@ -139,7 +147,7 @@ relay action=archive                                   # 收口：保留历史�
 
 ## 谁装得上：预设即加载点
 
-本插件**没有总开关，也没有宿主平面常驻行**：唯一组合行在包根 `cordis.patch.yml` 声明的预设里（`config.plugins` 最后一行 → `lib/feature.js`）。只有装了插件的 profile 列得出该预设（DSH 0.1.7 起 preset 声明式）；只有**选中该预设**的会话才装得上 7 个工具与 24 份技能；不用时新建会话选别的预设即可，插件包与运行态都留在磁盘上。
+本插件**没有总开关，也没有宿主平面常驻行**：唯一组合行在包根 `cordis.patch.yml` 声明的预设里（`config.plugins` 最后一行 → `lib/feature.js`）。只有装了插件的 profile 列得出该预设（DSH 0.1.7 起 preset 声明式）；只有**选中该预设**的会话才装得上 8 个工具与 24 份技能；不用时新建会话选别的预设即可，插件包与运行态都留在磁盘上。
 
 **行列表是快照，不是引用。** `config.plugins` = 宿主当前「标准模式」预设的行列表 + 末行 `dsh-dev-workflow`（只允许 `persona` 段落与末行不同）。DSH 升级会改标准预设，所以升级后要重新对一遍：
 

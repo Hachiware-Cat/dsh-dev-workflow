@@ -243,7 +243,7 @@ test('P1-14 独立:package.json 版本与 constants.VERSION 一致、不声明 e
   const m = /export const VERSION = '([^']+)'/.exec(constants)
   assert.ok(m, 'constants.js 必须声明 VERSION')
   assert.equal(pkg.version, m[1], 'package.json 版本必须与 constants.VERSION 一致')
-  assert.match(pkg.version, /^\d+\.\d+\.\d+$/, '发布版本号')
+  assert.match(pkg.version, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/, '发布版本号(允许预发布后缀)')
   assert.equal(Object.hasOwn(pkg, 'engines'), false, '按用户要求删掉 engines 门禁')
   assert.match(pkg.scripts.test, /run-tests\.mjs/)
   assert.ok(fs.existsSync(path.join(ROOT, 'scripts/run-tests.mjs')), 'scripts.test 指向的文件必须真实存在')

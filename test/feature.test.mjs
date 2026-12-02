@@ -294,7 +294,7 @@ test('apply: rc.3 冒烟 —— 注册 7 个工具、5 个事件监听、ready �
   const { ctx, registered, listeners, logs } = fakeApplyCtx()
   apply(ctx, { stateStore: 'memory' })
   assert.deepEqual(registered.map((t) => t.name).sort(), [
-    'api_contract', 'relay', 'relay_spawn', 'workflow_state_load',
+    'api_contract', 'relay', 'relay_spawn', 'workflow_state_approve', 'workflow_state_load',
     'workflow_state_save', 'workflow_state_status', 'workflow_state_use',
   ].sort())
   const names = listeners.map((l) => l.name)

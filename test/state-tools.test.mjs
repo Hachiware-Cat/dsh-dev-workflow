@@ -639,6 +639,72 @@ test('B-22: save 切 stateName 写 .active 成功 → 技能缓存失效', async
   assert.equal(n, 1)
 })
 
+// ── WP-12 独立审批 + phase(D-7 / F-04) ─────────────────────────────────────
+
+test('D-7 approve:有证据登记成功;无证据默认 evidence_required,selfCertified 红字放行', async () => {
+  const saved = []
+  const mk = (evidence) => {
+    const h = makeRt({ files: { [REQ_REL]: '需求:登录\n', [ACTIVE_REL]: 'active\n' } })
+    h.rt.askUserEvidence = () => evidence
+    h.rt.writeWorkspace = async (root, rel, text) => { saved.push({ rel, text }); return { ok: true } }
+    return h
+  }
+  const withEvidence = mk({ seen: true, match: 'cwd' })
+  const tools = createStateTools({ rt: withEvidence.rt })
+  const ok = await tools.approveTool.execute({ root: '/proj', note: '用户确认' }, {})
+  assert.equal(ok.status, 'approved')
+  assert.match(String(ok.evidence), /ask_user_question/)
+  assert.ok(withEvidence.slot.requirement && withEvidence.slot.requirement.digest)
+  assert.match(tools.renderState(ok)[0].text, /需求审批:✓/)
+
+  const noEvidence = mk({ seen: false, match: '' })
+  const tools2 = createStateTools({ rt: noEvidence.rt })
+  const denied = await tools2.approveTool.execute({ root: '/proj' }, {})
+  assert.equal(denied.status, 'evidence_required')
+  assert.equal(noEvidence.slot.requirement, null)
+  const selfCert = await tools2.approveTool.execute({ root: '/proj', selfCertified: true }, {})
+  assert.equal(selfCert.status, 'approved')
+  assert.equal(selfCert.selfCertified, true)
+  assert.match(String(selfCert.note), /自证/)
+  assert.match(tools2.renderState(selfCert)[0].text, /模型自证/)
+})
+
+test('D-7 approve:子会话被拒;track 档无证据也登记(红字)', async () => {
+  const child = makeRt({ files: { [REQ_REL]: '需求\n' } })
+  child.rt.parentOf = () => 'parent'
+  const tools = createStateTools({ rt: child.rt })
+  const rejected = await tools.approveTool.execute({ root: '/proj' }, { agent: { id: 'child' } })
+  assert.equal(rejected.status, 'rejected')
+  assert.equal(rejected.reason, 'delegated_caller')
+
+  const track = makeRt({ files: { [REQ_REL]: '需求\n' } })
+  track.rt.reqMode = () => ({ mode: 'track', raw: 'track', known: true })
+  const tools2 = createStateTools({ rt: track.rt })
+  const ok = await tools2.approveTool.execute({ root: '/proj' }, {})
+  assert.equal(ok.status, 'approved')
+  assert.equal(ok.trackMode, true)
+  assert.match(String(ok.note), /track 档/)
+})
+
+test('F-04 phase:save 写机器可读 marker,status 读回 phase/phaseNext;非法值不覆盖', async () => {
+  const { rt, files } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  const written = []
+  rt.writeWorkspace = async (root, rel, text) => { files[rel] = text; written.push({ rel, text }); return { ok: true } }
+  const tools = createStateTools({ rt })
+  const save = await tools.saveTool.execute({ root: '/proj', phase: 'arch' }, {})
+  assert.equal(save.phase, 'arch')
+  assert.match(String(files[STATE_REL]), /dsh-dev-workflow:phase/)
+  const st = await tools.statusTool.execute({ root: '/proj' }, {})
+  assert.equal(st.phase, 'arch')
+  assert.equal(st.phaseNext, 'be/fe')
+  assert.match(tools.renderState(st)[0].text, /阶段:arch → 建议下一位 @be/)
+
+  const bad = await tools.saveTool.execute({ root: '/proj', phase: 'nope' }, {})
+  assert.equal(bad.phaseOk, false)
+  assert.equal(bad.phase, 'arch', '非法 phase 不得覆盖旧 marker')
+  assert.match(String(bad.phaseNote), /phase 只能是/)
+})
+
 // ── WP-09 stateName 唯一消毒 + E-03 静默回落点名 ─────────────────────────────
 
 test('E-03: save 传非法 stateName → 回执点名"已忽略",targetPath 是实际落点', async () => {

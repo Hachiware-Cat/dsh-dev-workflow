@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0-alpha (2026-12-02) — 流程:独立审批 / 需求门证据 / 机器可读阶段
+
+> 对应修复路线 WP-12 + WP-13(0.1.0-alpha)。D-1/D-6 已在 0.0.7 提前落地,本版补齐独立审批与阶段。
+
+### 新能力
+
+- **`workflow_state_approve`(D-7)**:需求登记的独立入口。默认要求登记前 30 分钟内主会话调用过 `ask_user_question`;没有证据回 `status:'evidence_required'` + 出路;显式 `selfCertified=true` 才登记(回执/台账红字"模型自证");`requirementApproval:"track"` 档无证据放行但标红;`off` 档回 `disabled`。只有主会话能调(子会话 `delegated_caller`)。旧 `save requirementApproval=` 保留兼容。
+- **机器可读阶段(F-04/D-7 同批)**:`workflow_state_save phase=pm|arch|be|fe|qa|done` 在状态文档头部写 `<!-- dsh-dev-workflow:phase {...} -->`;`status`/`load` 读回 `phase/phaseAt/phaseNextSuggestion`,render 显示「阶段:X → 建议下一位 @Y」。非法 phase 不覆盖旧 marker,回执 `phaseOk:false` 点名。
+- **D-1 显式 bypass**:主会话派未确认生产角色默认 `status:'bypass_required'`(不是失败);`bypass=true` 才放行,回执 `bypassed/bypassNote` + 台账「⚠️ 未确认即派活」红字。
+- **D-6 kickoff 默认**:默认只派协调者;`roles=["all"]` 或显式角色列表才一次派齐;回执 `rolesDefaulted:true` 提示。
+- **D-2 QA 静态审查**:QA 人设与文档改为「不能执行测试/命令」,测试证据由 @be 提供(命令+时刻+原始输出),删除独立跑测试/通过率/独立复算承诺。
+
+### 测试
+
+- 新增 `state-tools` 用例:approve 有证据/无证据/selfCertified/track/子会话拒绝、phase 写入与读回/非法不覆盖;`feature.test` 工具注册数更新为 8。
+- 全量 **374+ 项测试**(state-tools/feature 已单跑绿);发布前跑 `npm test` + `check-host-contract --require`。
+
 ## 0.0.7 (2026-12-02) — 协作语义:身份 / 回复闭合 / 等待图 / 根归一 / 档案缓存 / 只读台账
 
 > 对应修复路线 WP-07~WP-11(0.0.7 协作语义批)。**这一版把"会错投/会悬挂/会分裂"的协作语义修对**;流程默认值的变化单列在文末"提前落地"。
