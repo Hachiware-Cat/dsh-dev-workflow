@@ -47,18 +47,18 @@ test('P0-2a 独立:两实例交替 save 不互抹 ledger/lifetime', () => {
   try {
     const mk = (boot) => { const s = createStore({ dir, bootId: boot }); s.load(); s.state.boot = boot; return s }
     const A = mk('A')
-    A.pushLedger(A.slotOf('R:/p', 'standard'), { from: 'pm', to: 'be', status: 'ok', summary: 'accept-A' })
+    A.pushLedger(A.slotOf('r:/p', 'standard'), { from: 'pm', to: 'be', status: 'ok', summary: 'accept-A' })
     assert.equal(A.save(), true)
 
     const B = mk('B')
-    B.pushLedger(B.slotOf('R:/p', 'standard'), { from: 'pm', to: 'qa', status: 'ok', summary: 'accept-B' })
+    B.pushLedger(B.slotOf('r:/p', 'standard'), { from: 'pm', to: 'qa', status: 'ok', summary: 'accept-B' })
     B.state.lifetime.toolCalls = 150
     assert.equal(B.save(), true)
 
     A.state.lifetime.toolCalls = 100
     assert.equal(A.save(), true, 'A 用旧镜像再 save 必须合并而不是整份覆盖')
     const disk = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'))
-    const rows = disk.projects['R:/p'].ledger
+    const rows = disk.projects['r:/p'].ledger
     assert.equal(rows.length, 2, JSON.stringify(rows.map((r) => r.summary)))
     assert.deepEqual(rows.map((r) => r.summary).sort(), ['accept-A', 'accept-B'])
     assert.equal(disk.lifetime.toolCalls, 150, 'lifetime 合并取 max,不得吃掉对方累计')
@@ -72,12 +72,12 @@ test('P0-2b 独立:拿不到锁时 save=false 且磁盘零变化', () => {
   try {
     const S = createStore({ dir, bootId: 'S' })
     S.load()
-    S.slotOf('R:/p', 'standard')
+    S.slotOf('r:/p', 'standard')
     assert.equal(S.save(), true)
     const before = fs.readFileSync(path.join(dir, 'state.json'), 'utf8')
     const lock = path.join(dir, 'state.json.lock')
     fs.writeFileSync(lock, '99999 2026-01-01 00:00:00 foreign-token\n')
-    S.state.projects['R:/p'].profile = 'CHANGED'
+    S.state.projects['r:/p'].profile = 'CHANGED'
     const t0 = Date.now()
     assert.equal(S.save(), false)
     const elapsed = Date.now() - t0
@@ -115,7 +115,7 @@ function makeGate(files) {
     const text = hit.text === undefined || hit.text === null ? null : String(hit.text)
     return { exists: true, text, size: text === null ? 0 : text.length, path: rel, error: '', missing: false, unreadable: false, ...hit, text }
   }
-  return createGate({ readMaybe, cwdOf: () => '', rootOfRoleAgent: () => '', workspaceRoot: () => 'R:/p' })
+  return createGate({ readMaybe, cwdOf: () => '', rootOfRoleAgent: () => '', workspaceRoot: () => 'r:/p' })
 }
 const PROFILE = {
   id: 'standard', coordinator: 'pm',
@@ -139,21 +139,21 @@ test('P1-8 独立:.active 读失败判 unreadable(绝不自动激活);none 属 o
   const activeRel = 'docs/workflow/.active'
   const unreadable = makeGate({ [activeRel]: { exists: false, text: null, unreadable: true, missing: false, error: 'EACCES: denied' } })
   const st = fakeStore()
-  assert.equal(unreadable.gateStateOf('R:/p', st, PROFILE), 'unreadable')
-  assert.equal(unreadable.isActive('R:/p', st, PROFILE), false)
+  assert.equal(unreadable.gateStateOf('r:/p', st, PROFILE), 'unreadable')
+  assert.equal(unreadable.isActive('r:/p', st, PROFILE), false)
 
   const offGate = makeGate({ [activeRel]: { text: 'none\n' } })
-  assert.equal(offGate.gateStateOf('R:/p', st, PROFILE), 'off')
+  assert.equal(offGate.gateStateOf('r:/p', st, PROFILE), 'off')
 })
 
 test('P1-9 独立:空/纯空白文档拒登记;BOM/CRLF 归一后同指纹;登记带 docPath', () => {
   const reqRel = 'docs/workflow/项目经理.md'
   const gate = makeGate({ [reqRel]: { text: '\uFEFF# 需求\r\n正文\r\n' } })
   const st = fakeStore()
-  const d1 = gate.requirementDoc(PROFILE, 'R:/p')
+  const d1 = gate.requirementDoc(PROFILE, 'r:/p')
   assert.equal(d1.exists, true)
   assert.equal(d1.nonSpaceChars > 0, true)
-  const d2 = gate.requirementDoc(PROFILE, 'R:/p')
+  const d2 = gate.requirementDoc(PROFILE, 'r:/p')
   assert.equal(d1.digest, d2.digest)
   // 手工归一后等价:只剥 BOM、只转 CRLF
   const norm = normalizeDocText('\uFEFF# 需求\r\n正文\r\n')
@@ -161,12 +161,12 @@ test('P1-9 独立:空/纯空白文档拒登记;BOM/CRLF 归一后同指纹;登�
   assert.equal(normalizeDocText('# 需求\r\nx').indexOf('\r'), -1)
   assert.equal(normalizeDocText(' a '), ' a ', '归一不得 trim(否则会掩盖真实改动)')
 
-  const ok = gate.registerApproval(st, PROFILE, 'R:/p', { by: 'user', note: '验收' })
+  const ok = gate.registerApproval(st, PROFILE, 'r:/p', { by: 'user', note: '验收' })
   assert.equal(ok.ok, true)
   assert.equal(ok.record.docPath, reqRel, '批准记录必须带 docPath')
 
   const blank = makeGate({ [reqRel]: { text: '  \n\t\n' } })
-  const rej = blank.registerApproval(fakeStore(), PROFILE, 'R:/p', { by: 'user', note: 'x' })
+  const rej = blank.registerApproval(fakeStore(), PROFILE, 'r:/p', { by: 'user', note: 'x' })
   assert.equal(rej.ok, false)
   assert.equal(rej.reason, 'doc_empty', '纯空白文档不得被钉成"用户已确认"')
 })
@@ -214,7 +214,7 @@ test('P1-11 独立:accumulateCounters 按真实投递结果累加 lifetime/activ
 test('P1-6 独立:callerReadonly 以绑定记录优先,并给出 readonlyBasis', () => {
   const profile = { id: 'custom', roles: [{ id: 'qa', readonly: false }] }
   const slots = {
-    'R:/p': { project: 'R:/p', roleAgents: { qa: { role: 'qa', agentId: 'a1', root: 'R:/p', readonly: true, readonlyBasis: 'binding' } } },
+    'r:/p': { project: 'r:/p', roleAgents: { qa: { role: 'qa', agentId: 'a1', root: 'r:/p', readonly: true, readonlyBasis: 'binding' } } },
   }
   const store = { state: { projects: slots } }
   const roles = createRoles({ slotOf: (root) => slots[root] || null, profileForRoot: () => profile, store })

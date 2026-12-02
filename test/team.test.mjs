@@ -101,3 +101,14 @@ test('team:B-10 项目标签写在描述最前,超长截断也保留;projectOf �
   assert.equal(b.projectOf(null), '')
   assert.equal(b.projectTag(root), `[dsh-dev-workflow:project=${root}]`)
 })
+
+test('Q-06/E-05: listTasks 抛错 → 空数组但 health/summary.error 可见(不静默)', () => {
+  const { ctx } = makeCtx({ svc: { listTasks: () => { throw new Error('TEAM_TASKS_UNAVAILABLE') } } })
+  const b = createTeamBoard({ ctx })
+  const s = b.summary({ id: 'main' })
+  assert.equal(s.total, 0)
+  assert.match(String(s.error), /TEAM_TASKS_UNAVAILABLE/)
+  const h = b.health({ id: 'main' })
+  assert.match(String(h.lastError), /TEAM_TASKS_UNAVAILABLE/)
+  assert.equal(h.listFailures, 1)
+})

@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**7 个模型工具 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.0.6**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.0.7**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -38,7 +38,7 @@ node install.mjs --uninstall        # 改走路线一后撤掉受管段
 ## 一分钟上手
 
 ```
-relay action=kickoff goal="给订单服务加一个取消接口"   # 一次派齐当前档案角色 + 开场指令（插件直写初始状态文档）
+relay action=kickoff goal="给订单服务加一个取消接口"   # 默认只派协调者 @pm;要一次派齐传 roles=["all"]（插件直写初始状态文档）
 workflow_state_status                                  # 门 / 档案 / 待办 / 需求确认门 / 落盘对账
 relay action=status                                    # 通道 / subagent 树 / 任务板 / 等待图 / 熔断 / 台账
 relay action=ledger                                    # 台账全文：插件直接写盘，失败才回全文交会话 write
@@ -48,6 +48,18 @@ relay action=archive                                   # 收口：保留历史�
 ```
 
 开工**不需要先建文件**：`.active`、插件记忆、已有状态文档、「选中 dsh-dev-workflow 预设」任一即可。关闭**自动激活**：`.active` 写 `off`（压过四种激活来源；状态类工具与技能随之隐身，但 `relay_spawn`/`send` 不是激活来源、仍可用）；`relay action=deactivate` 撤销开工记忆并抑制预设自动激活（跨重启生效，下次显式开工解除）。要连 `relay` 也停，得删 `.active`/状态文档或让会话离开该预设。
+
+## 0.0.7 变更（协作语义批次）
+
+- **主会话身份**：主会话发消息省略 `from` **一律记 `(主会话)`**，不再冒充协调者；显式 `from=<角色>` 才是代记账，且**不建立被代角色的等待边**（回执 `delegatedByMain`）。
+- **回复闭合**：回覆正在等它的角色时**即使自己也在等别人**也会闭合对方等待（投递成功才闭合）；超时后的迟到回覆按 `reply` 处理，不新建等待。
+- **`profile=` 默认单次**：不落盘改项目档案；要固定传 `setProfile=true`。
+- **等待图健壮性**：干跑零副作用；旧边 hydrate 补 `since` 并标 `legacy`；status 只读扫描等待环（`waitCycles/suspectedDeadlock`）；跨进程合并后协调器重新 hydrate；投递按 `forward/notice/escalate` 分类，通知不再冒充送达。
+- **存储**：Windows `renameSync` 对 EPERM/EBUSY 重试 3 次；崩溃残留锁临时文件开机 + 运行期周期清理；仲裁截断记 `originalBytes/truncated`，回执明说"原文已截断"。
+- **根/stateName 归一**：`canonicalRoot` 贯穿所有 key；`state.json` 加载即迁移旧键（先备份 `state.json.bak-<ts>`，幂等，失败不写盘）；`stateName` 单一消毒器，回执显示实际路径并点名替换。
+- **档案/技能**：`profiles.json` 每次重读、解析失败保留上次成功表并点名、数值字段非负校验；技能缓存随 `use/save 切名/deactivate/archive` 主动失效；`roleSkills:"always"` 与 ambiguous 在状态面如实生效。
+- **只读台账**：只读角色只拿行数 + 最近 5 行摘要，不回 30KB 全文。
+- **提前落地的 D-1/D-6**：`kickoff` 默认只派协调者（`roles=["all"]` 才全派）；主会话派未确认生产角色默认 `bypass_required`，显式 `bypass=true` 才放行。
 
 ## 0.0.6 变更（止血批次）
 
@@ -83,7 +95,7 @@ relay action=archive                                   # 收口：保留历史�
 | 工具 | 作用 |
 |---|---|
 | `relay` | 互呼编排：12 个 action，含 `kickoff`、`ledger`（`sinceSeq` 仅增量显示，落盘始终全量）、`arbitrate`（默认 `peek`；`drain=true` 按 `limit` 取，默认 20/上限 100）、`archive`、`cleanup` |
-| `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force`/`profile` 仍仅协调者/主会话；归档项目回 `status:'archived'` |
+| `relay_spawn` | 派角色：同一棵 subagent 树里建子会话（cwd=项目根；有 Team 任务板时建任务并分配）；只读角色不许派；**所有 `relay_spawn` 仅协调者/主会话**；`force` 仅协调者/主会话；`profile=` **默认单次不落盘**（要固定传 `setProfile=true`）；归档项目回 `status:'archived'` |
 | `workflow_state_status` | 激活门/档案/待办/契约/需求门；带 `persistCheck` 落盘对账与 `.active` 告警 |
 | `workflow_state_load` | 读回状态文档（分节解析 + 头尾各 1024 字摘要，`summaryElided`/`summaryTotal`） |
 | `workflow_state_save` | 渲染状态文档并**插件直写**（`written:true`；失败才回 `documentText`+`writeError`），回执带 `documentSha256`/`bytes` |
@@ -104,7 +116,7 @@ relay action=archive                                   # 收口：保留历史�
 ## 角色间直连（同一棵 subagent 树）
 
 - **通道**：`relay action=send` 用 `subagents.sendMessage(sender=发起角色本人, targetId=绑定的子会话 id)` **直投**（回执 `投递:✓ subagent-direct → agent=<id>`）。直投抛 `UNAUTHORIZED`/目标不在树里时**只回落一次**「调度者(root)代投」（`via=scheduler-proxy`），回执带 `fallbackFromDirect`/`directError`；命令面看 `relay action=status` 的 `通道:` 行。**没有** Team mailbox / 具名成员。
-- **主会话地址**：`to=lead` / `to=main` / `to=(主会话)` 等价——角色要问用户/要调度者拍板都走这条（`status` 回执里是 `mainAddress:"lead"`），主会话找角色写角色 id。主会话**回覆**时可直接省略 `from`：目标正在等主会话、或目标就是协调者时，插件按 `(主会话)` 记账并闭合等待；其余派活场景省略 `from` 仍按协调者角色计（要强制代协调者记账，显式写 `from=<协调者>`）。`from===to` 会被拒绝（`self_send`），主会话也不会在等待图里留下自己的边。
+- **主会话地址**：`to=lead` / `to=main` / `to=(主会话)` 等价——角色要问用户/要调度者拍板都走这条（`status` 回执里是 `mainAddress:"lead"`），主会话找角色写角色 id。主会话**省略 `from` 时一律记 `(主会话)`**，不再按目标猜协调者；要代某角色记账必须显式 `from=<角色>`，且**不建立被代角色的等待边**（回执 `delegatedByMain`）。`from===to` 会被拒绝（`self_send`），主会话也不会在等待图里留下自己的边。
 - **子会话名**：宿主分配的模型侧名字（1–32 个小写字母/数字/连字符，字母开头，不能是 `lead`）。插件按「槽里记的名字 → 裸角色名 → `<role>-<项目短哈希>` → 自动名」依次试，被占/非法就回退并在回执标 `nameFallback`；`status verbose=true` 的「本项目子会话名」可查。
 - **Agent Teams = 任务板**：`relay_spawn`/`kickoff` 派角色前建一条任务，派出后 reassign 给子会话（回执 `taskBoard:{enabled,taskId,assigned,error}`）；角色用 `team_task_list` 看板、`team_task_update action=complete` 收尾。Team 未启用则跳过（`taskBoard.enabled:false` + 原因），插件**不替你开启**。
 - **人格/环境约束/档位**：人格与环境约束随**开场指令**注入（`startActivation` 没有 persona 字段；回执 `personaMode/envNotesMode:"prompt"`）；`model`/`reasoningEffort` 透传到顶层 `agentOptions`，**provider 支持就生效**（`agentOptionsApplied`），不支持时回 `agentOptionsUnsupported` 并继承父会话档位。

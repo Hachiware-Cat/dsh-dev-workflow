@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 
 import { createGate, parseActive, stateFilePath } from '../lib/gate.js'
 import { newSlot } from '../lib/store.js'
+import { canonicalRoot } from '../lib/utils.js'
 
 const REQ_REL = 'docs/workflow/项目经理.md'
 const STATE_REL = 'docs/workflow/流程状态.md'
@@ -37,12 +38,19 @@ function makeRead(files, errors) {
 }
 
 function makeStore(root, slot, activeProjects, presetSuppressed) {
-  const theSlot = slot || Object.assign(newSlot(), { project: root })
+  // WP-09:store 的键现在是 canonicalRoot(大小写/尾斜杠/正反斜杠同一槽)
+  const key = canonicalRoot(root)
+  const theSlot = slot || Object.assign(newSlot(), { project: key })
+  const remap = (m) => {
+    const out = {}
+    for (const k of Object.keys(m || {})) out[canonicalRoot(k) || k] = m[k]
+    return out
+  }
   const store = {
     state: {
-      projects: { [root]: theSlot },
-      activeProjects: activeProjects || {},
-      presetSuppressed: presetSuppressed || {},
+      projects: { [key]: theSlot },
+      activeProjects: remap(activeProjects),
+      presetSuppressed: remap(presetSuppressed),
     },
     slotOf() { return theSlot },
   }
@@ -260,17 +268,64 @@ test('stateName 消毒:路径分隔/.. 不得越出项目根', () => {
   assert.ok(normal.indexOf('流程状态-需求A') !== -1, normal)
 })
 
-test('resolveRootInfo:参数 > 角色绑定 > agent cwd > 宿主 cwd', () => {
+test('WP-09: .active 与工具参数走同一消毒器;a..b 与 a.b 不撞、非法回落基名', () => {
+  // `.active` 的 stateName 与工具参数同一结果(同一实现)
+  assert.equal(stateFilePath(profile, '', { stateName: 'a?b' }), stateFilePath(profile, 'a?b', {}))
+  assert.equal(stateFilePath(profile, '', { stateName: 'a?b' }), 'docs/workflow/流程状态-a-b.md')
+  // 点不折叠:两个不同文件
+  const dots2 = stateFilePath(profile, 'a..b', {})
+  const dots1 = stateFilePath(profile, 'a.b', {})
+  assert.equal(dots2, 'docs/workflow/流程状态-a..b.md')
+  assert.equal(dots1, 'docs/workflow/流程状态-a.b.md')
+  assert.notEqual(dots2, dots1)
+  // 路径语义(参数或 .active)一律回落基名,绝不拼出穿越
+  for (const evil of ['../../evil/x', 'x\\..\\y', 'C:\\tmp\\x', '..']) {
+    assert.equal(stateFilePath(profile, evil, {}), STATE_REL, evil)
+    assert.equal(stateFilePath(profile, '', { stateName: evil }), STATE_REL, evil)
+  }
+})
+
+test('WP-09: 盘符大小写/尾斜杠/正反斜杠解析成同一个 root 与同一个记忆键', () => {
+  const gate = createGate({
+    readMaybe: makeRead({}),
+    cwdOf: () => '', rootOfRoleAgent: () => '', workspaceRoot: () => '/ws',
+  })
+  const variants = ['F:/Proj', 'f:/Proj', 'F:\\Proj', 'F:/Proj/', 'f:\\Proj\\']
+  const roots = variants.map((v) => gate.resolveRoot({ root: v }, {}))
+  assert.equal(new Set(roots).size, 1, JSON.stringify(roots))
+  assert.equal(roots[0], canonicalRoot('F:/Proj'))
+
+  const store = makeStore(roots[0])
+  assert.equal(gate.markActive(store, 'F:/Proj/', 'kickoff'), true)
+  assert.ok(store.state.activeProjects[roots[0]], '记忆键必须是 canonical')
+  assert.equal(gate.isSuppressed(store, 'f:\\Proj'), false, '等价写法查同一抑制键')
+  assert.equal(gate.deactivate(store, 'F:/Proj/'), true)
+  assert.ok(store.state.presetSuppressed[roots[0]])
+  assert.equal(gate.isActive('f:/Proj', store, profile), false)
+})
+
+test('resolveRootInfo:参数 > 角色绑定 > agent cwd > 宿主 cwd;root 一律 canonicalRoot', () => {
   const gate = createGate({
     readMaybe: makeRead({}),
     cwdOf: (ag) => (ag && ag.cwd) || '',
     rootOfRoleAgent: (ag) => (ag && ag.roleRoot) || '',
     workspaceRoot: () => '/ws',
   })
-  assert.deepEqual(gate.resolveRootInfo({ root: '/r' }, {}), { root: '/r', inferred: false, source: 'arg' })
-  assert.deepEqual(gate.resolveRootInfo({}, { agent: { roleRoot: '/role' } }), { root: '/role', inferred: false, source: 'role-binding' })
-  assert.deepEqual(gate.resolveRootInfo({}, { agent: { cwd: '/cwd' } }), { root: '/cwd', inferred: true, source: 'agent-cwd' })
-  assert.deepEqual(gate.resolveRootInfo({}, {}), { root: '/ws', inferred: true, source: 'workspace-cwd' })
+  assert.deepEqual(gate.resolveRootInfo({ root: '/r' }, {}), {
+    root: canonicalRoot('/r'), rootRaw: '/r', inferred: false, source: 'arg',
+  })
+  assert.deepEqual(gate.resolveRootInfo({}, { agent: { roleRoot: '/role' } }), {
+    root: canonicalRoot('/role'), rootRaw: '/role', inferred: false, source: 'role-binding',
+  })
+  assert.deepEqual(gate.resolveRootInfo({}, { agent: { cwd: '/cwd' } }), {
+    root: canonicalRoot('/cwd'), rootRaw: '/cwd', inferred: true, source: 'agent-cwd',
+  })
+  assert.deepEqual(gate.resolveRootInfo({}, {}), {
+    root: canonicalRoot('/ws'), rootRaw: '/ws', inferred: true, source: 'workspace-cwd',
+  })
+  // 返回的 root 本身必须是 canonical(等价写法 → 同一个值)
+  assert.equal(gate.resolveRootInfo({ root: 'F:/Proj/' }, {}).root, gate.resolveRootInfo({ root: 'f:\\Proj' }, {}).root)
+  assert.equal(gate.resolveRootInfo({ root: '  ' }, {}).source, 'workspace-cwd', '空白 root 不得当成显式参数')
 })
 
 test('readMaybe 新形状({missing,unreadable})也能区分不可读与缺失', () => {

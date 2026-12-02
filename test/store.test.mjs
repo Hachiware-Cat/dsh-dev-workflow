@@ -17,13 +17,19 @@ import {
   normalizeSlot,
   migrateState,
   storeDirFor,
+  renameWithRetrySync,
+  isRetryableRenameError,
+  canonicalizeStateRoots,
+  ROOT_STATE_SCHEMA,
 } from '../lib/store.js'
 import {
   LEDGER_MAX,
   LEDGER_SUMMARY_MAX,
   ARBITRATION_MAX,
+  ARBITRATION_MSG_MAX,
   SWEEP_EMPTY_TTL_MS,
   DEAD_SLOT_TTL_MS,
+  STATE_VERSION,
 } from '../lib/constants.js'
 
 const TMP_DIRS = []
@@ -48,7 +54,7 @@ test('跨实例交替 save 走合并,不互相整份覆盖', () => {
   const A = make(dir, 'A', warnsA)
   A.load()
   A.state.boot = 'A'
-  const slotA = A.slotOf('R:/p', 'standard')
+  const slotA = A.slotOf('r:/p', 'standard')
   A.pushLedger(slotA, { from: 'pm', to: 'be', status: 'ok', summary: 'A row' })
   assert.equal(A.save(), true)
 
@@ -56,14 +62,14 @@ test('跨实例交替 save 走合并,不互相整份覆盖', () => {
   const B = make(dir, 'B', warnsB)
   B.load()
   B.state.boot = 'B'
-  const slotB = B.slotOf('R:/p', 'standard')
+  const slotB = B.slotOf('r:/p', 'standard')
   B.pushLedger(slotB, { from: 'pm', to: 'qa', status: 'ok', summary: 'B row' })
   assert.equal(B.save(), true)
 
   // A 的内存是旧镜像:再 save 必须先把磁盘上 B 的行合并进来,而不是覆盖
   assert.equal(A.save(), true)
   const disk = readDisk(dir)
-  const rows = disk.projects['R:/p'].ledger
+  const rows = disk.projects['r:/p'].ledger
   assert.equal(rows.length, 2, JSON.stringify(rows))
   assert.deepEqual(rows.map((r) => r.summary), ['A row', 'B row'])
   assert.equal(disk.owner.bootId, 'A')
@@ -73,38 +79,38 @@ test('跨实例交替 save 走合并,不互相整份覆盖', () => {
 test('合并:requirement 取 at 新者,requirementHistory 并集', () => {
   const dir = tmpDir()
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
-  const sa = A.slotOf('R:/p', 'standard')
+  const sa = A.slotOf('r:/p', 'standard')
   sa.requirement = { digest: 'old', at: '2026-01-01 00:00:00' }
   sa.requirementHistory = [{ digest: 'old', at: '2026-01-01 00:00:00' }]
   A.save()
 
   const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
-  const sb = B.slotOf('R:/p', 'standard')
+  const sb = B.slotOf('r:/p', 'standard')
   sb.requirement = { digest: 'new', at: '2026-01-02 00:00:00' }
   sb.requirementHistory = [{ digest: 'new', at: '2026-01-02 00:00:00' }]
   B.save()
 
   A.save()
   const disk = readDisk(dir)
-  assert.equal(disk.projects['R:/p'].requirement.digest, 'new')
-  assert.equal(disk.projects['R:/p'].requirementHistory.length, 2)
+  assert.equal(disk.projects['r:/p'].requirement.digest, 'new')
+  assert.equal(disk.projects['r:/p'].requirementHistory.length, 2)
 })
 
 test('合并:等待边按 since 新者胜出,relayTs 做并集', () => {
   const dir = tmpDir()
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
-  const sa = A.slotOf('R:/p', 'standard')
+  const sa = A.slotOf('r:/p', 'standard')
   sa.coord = { waiting: { pm: 'arch' }, waitMeta: { pm: { to: 'arch', since: 100 } }, relayTs: { 'pm\u0000arch': [1000] } }
   A.save()
 
   const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
-  const sb = B.slotOf('R:/p', 'standard')
+  const sb = B.slotOf('r:/p', 'standard')
   sb.coord = { waiting: { pm: 'qa' }, waitMeta: { pm: { to: 'qa', since: 200 } }, relayTs: { 'pm\u0000qa': [2000] } }
   B.save()
 
   A.save()
   const disk = readDisk(dir)
-  const coord = disk.projects['R:/p'].coord
+  const coord = disk.projects['r:/p'].coord
   assert.equal(coord.waiting.pm, 'qa', 'since 更新的等待边应胜出')
   assert.deepEqual(coord.relayTs['pm\u0000arch'], [1000])
   assert.deepEqual(coord.relayTs['pm\u0000qa'], [2000])
@@ -114,14 +120,14 @@ test('同 seq 不同内容的台账行两条都保留(重编 seq)', () => {
   const dir = tmpDir()
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
   const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
-  const sa = A.slotOf('R:/p', 'standard')
-  const sb = B.slotOf('R:/p', 'standard')
+  const sa = A.slotOf('r:/p', 'standard')
+  const sb = B.slotOf('r:/p', 'standard')
   A.pushLedger(sa, { from: 'pm', to: 'be', status: 'ok', summary: 'A first' })
   B.pushLedger(sb, { from: 'pm', to: 'qa', status: 'ok', summary: 'B first' })
   B.save() // B 先写:disk 上只有 B 的 seq=1
   A.save() // A 的 seq=1 与之冲突 → 应重编后两条都在
   const disk = readDisk(dir)
-  const rows = disk.projects['R:/p'].ledger
+  const rows = disk.projects['r:/p'].ledger
   assert.equal(rows.length, 2, JSON.stringify(rows))
   assert.deepEqual(rows.map((r) => r.summary).sort(), ['A first', 'B first'])
   assert.notEqual(rows[0].seq, rows[1].seq)
@@ -131,12 +137,12 @@ test('锁被持有:save 返回 false、不写盘、不等待 3s、不删别人�
   const dir = tmpDir()
   const S = make(dir, 'S')
   S.load()
-  S.slotOf('R:/p', 'standard')
+  S.slotOf('r:/p', 'standard')
   assert.equal(S.save(), true)
   const before = fs.readFileSync(stateFile(dir), 'utf8')
   const lock = path.join(dir, 'state.json.lock')
   fs.writeFileSync(lock, '99999 2026-01-01 00:00:00 foreign-token\n')
-  S.state.projects['R:/p'].profile = 'changed'
+  S.state.projects['r:/p'].profile = 'changed'
   const t0 = Date.now()
   const ok = S.save()
   const elapsed = Date.now() - t0
@@ -151,7 +157,7 @@ test('陈旧锁可被接管;释放时只删自己的锁', () => {
   const dir = tmpDir()
   const S = make(dir, 'S')
   S.load()
-  S.slotOf('R:/p', 'standard')
+  S.slotOf('r:/p', 'standard')
   const lock = path.join(dir, 'state.json.lock')
   fs.writeFileSync(lock, '12345 2020-01-01 00:00:00 stale\n')
   const old = new Date(Date.now() - 60 * 60 * 1000)
@@ -189,7 +195,7 @@ test('坏槽在 load 时被隔离,不崩且写回后仍可读', () => {
   const dir = tmpDir()
   fs.writeFileSync(stateFile(dir), JSON.stringify({
     version: 1,
-    projects: { 'R:/bad': 5 },
+    projects: { 'r:/bad': 5 },
     activeProjects: {},
     activeProfiles: {},
   }))
@@ -197,12 +203,12 @@ test('坏槽在 load 时被隔离,不崩且写回后仍可读', () => {
   const S = make(dir, 'N', warns)
   const probe = S.load()
   assert.equal(probe.ok, true)
-  assert.equal(S.state.projects['R:/bad'], undefined)
-  assert.equal(S.state.projectQuarantine['R:/bad'], 5)
+  assert.equal(S.state.projects['r:/bad'], undefined)
+  assert.equal(S.state.projectQuarantine['r:/bad'], 5)
   assert.ok(S.health.slotQuarantined >= 1)
   assert.equal(S.save(), true)
   const disk = readDisk(dir)
-  assert.equal(disk.projectQuarantine['R:/bad'], 5)
+  assert.equal(disk.projectQuarantine['r:/bad'], 5)
 })
 
 test('isEmptySlot 新口径:profile 不算内容,coord/apiLint/enteredRoles 算内容', () => {
@@ -219,16 +225,16 @@ test('空槽清扫:先归档再删除', () => {
   const dir = tmpDir()
   const S = make(dir, 'E')
   S.load()
-  S.state.projects['R:/empty'] = Object.assign(newSlot(), {
-    project: 'R:/empty', profile: 'standard',
+  S.state.projects['r:/empty'] = Object.assign(newSlot(), {
+    project: 'r:/empty', profile: 'standard',
     createdAt: '2020-01-01 00:00:00', lastSeenAt: '2020-01-01 00:00:00',
   })
   const reclaimed = S.sweepEmptySlots()
-  assert.deepEqual(reclaimed, ['R:/empty'])
-  assert.equal(S.state.projects['R:/empty'], undefined)
+  assert.deepEqual(reclaimed, ['r:/empty'])
+  assert.equal(S.state.projects['r:/empty'], undefined)
   const archive = fs.readFileSync(path.join(dir, 'archive', 'dead-slots.jsonl'), 'utf8')
   assert.match(archive, /"kind":"empty-slot"/)
-  assert.match(archive, /R:\/empty/)
+  assert.match(archive, /r:\/empty/)
 })
 
 test('死槽清扫:目录已删+超 TTL 才回收;开工记忆/档案记忆同样回收并归档', () => {
@@ -240,20 +246,20 @@ test('死槽清扫:目录已删+超 TTL 才回收;开工记忆/档案记忆同�
     const p = (n) => String(n).padStart(2, '0')
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
   }
-  S.state.projects['R:/gone'] = Object.assign(newSlot(), {
-    project: 'R:/gone', profile: 'standard',
+  S.state.projects['r:/gone'] = Object.assign(newSlot(), {
+    project: 'r:/gone', profile: 'standard',
     createdAt: fmt(old), lastSeenAt: fmt(old),
     ledger: [{ ts: fmt(old), from: 'pm', to: 'be', status: 'ok', summary: 'x', seq: 1 }],
   })
   const recent = new Date()
-  S.state.activeProjects['R:/gone'] = { at: fmt(old), since: fmt(old), reason: 'kickoff' }
-  S.state.activeProjects['R:/recent'] = { at: fmt(recent), since: fmt(recent), reason: 'kickoff' }
-  S.state.activeProfiles['R:/gone'] = 'standard'
-  const res = S.sweepDeadSlots((root) => root === 'R:/gone' || root === 'R:/recent')
-  assert.ok(res.done.indexOf('R:/gone') !== -1)
-  assert.equal(S.state.activeProjects['R:/gone'], undefined)
-  assert.ok(S.state.activeProjects['R:/recent'], '未过 TTL 的开工记忆必须保留')
-  assert.equal(S.state.activeProfiles['R:/gone'], undefined)
+  S.state.activeProjects['r:/gone'] = { at: fmt(old), since: fmt(old), reason: 'kickoff' }
+  S.state.activeProjects['r:/recent'] = { at: fmt(recent), since: fmt(recent), reason: 'kickoff' }
+  S.state.activeProfiles['r:/gone'] = 'standard'
+  const res = S.sweepDeadSlots((root) => root === 'r:/gone' || root === 'r:/recent')
+  assert.ok(res.done.indexOf('r:/gone') !== -1)
+  assert.equal(S.state.activeProjects['r:/gone'], undefined)
+  assert.ok(S.state.activeProjects['r:/recent'], '未过 TTL 的开工记忆必须保留')
+  assert.equal(S.state.activeProfiles['r:/gone'], undefined)
   const archive = fs.readFileSync(path.join(dir, 'archive', 'dead-slots.jsonl'), 'utf8')
   assert.match(archive, /"kind":"dead-slot"/)
   assert.match(archive, /"kind":"active-project"/)
@@ -264,7 +270,7 @@ test('台账超过上限:计数并压一条溢出痕迹,长度不超过上限', 
   const dir = tmpDir()
   const S = make(dir, 'L')
   S.load()
-  const slot = S.slotOf('R:/p', 'standard')
+  const slot = S.slotOf('r:/p', 'standard')
   const total = LEDGER_MAX + 3
   for (let i = 0; i < total; i += 1) S.pushLedger(slot, { from: 'pm', to: 'be', status: 'ok', summary: `row-${i}` })
   assert.equal(slot.ledger.length, LEDGER_MAX, `length=${slot.ledger.length}`)
@@ -279,7 +285,7 @@ test('摘要按 code point 截断,不产生孤立 surrogate', () => {
   const dir = tmpDir()
   const S = make(dir, 'U')
   S.load()
-  const slot = S.slotOf('R:/p', 'standard')
+  const slot = S.slotOf('r:/p', 'standard')
   const full = 'a'.repeat(LEDGER_SUMMARY_MAX - 1) + '😀😀'
   const entry = S.pushLedger(slot, { from: 'pm', to: 'be', status: 'ok', summary: full })
   assert.equal(entry.summaryTruncated, true)
@@ -303,22 +309,22 @@ test('dedupeHit / dedupeClear:失败后可回滚,重试不被判重复', () => {
 test('角色绑定按 key 三向:跟随磁盘(对端删除的绑定不再复活,取 at 新者)', () => {
   const dir = tmpDir()
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
-  const sa = A.slotOf('R:/p', 'standard')
+  const sa = A.slotOf('r:/p', 'standard')
   sa.roleAgents = { pm: { agentId: 'old', at: '2026-01-01 00:00:00' }, be: { agentId: 'be-a', at: '2026-01-01 00:00:00' } }
   A.save()
 
   const warns = []
   const B = make(dir, 'B', warns); B.load(); B.state.boot = 'B'
-  const sb = B.slotOf('R:/p', 'standard')
+  const sb = B.slotOf('r:/p', 'standard')
   // B 从磁盘水合后**解绑 be**、改绑 pm、新增 qa —— 这些差分(含删除)必须落盘
   sb.roleAgents = { pm: { agentId: 'new', at: '2026-01-02 00:00:00' }, qa: { agentId: 'qa-b', at: '2026-01-02 00:00:00' } }
   B.save()
 
   A.save() // A 的镜像没碰 roleAgents → 跟随磁盘(而不是把本地旧值合并回去)
   const disk = readDisk(dir)
-  assert.equal(disk.projects['R:/p'].roleAgents.pm.agentId, 'new')
-  assert.equal(disk.projects['R:/p'].roleAgents.be, undefined, 'B 解绑的 be 不得被 A 的旧镜像复活')
-  assert.ok(disk.projects['R:/p'].roleAgents.qa)
+  assert.equal(disk.projects['r:/p'].roleAgents.pm.agentId, 'new')
+  assert.equal(disk.projects['r:/p'].roleAgents.be, undefined, 'B 解绑的 be 不得被 A 的旧镜像复活')
+  assert.ok(disk.projects['r:/p'].roleAgents.qa)
 })
 
 test('lifetime 跨实例合并:按键取 max,不吞掉对方累计', () => {
@@ -389,14 +395,14 @@ test('normalizeSlot / migrateState:形状异常不崩,未知字段保留', () =>
   assert.equal(migrateState({}).from, 0)
   const migrated = migrateState({ version: 1, projects: {} })
   assert.equal(migrated.from, 1)
-  assert.equal(migrated.state.version, 1)
+  assert.equal(migrated.state.version, STATE_VERSION, '迁移后版本钉到本进程认识的 STATE_VERSION')
 })
 
 test('stats 扩展计数落盘后重载不丢(normalizeSlot 保留未知数值/字符串键)', () => {
   const dir = tmpDir()
   const A = make(dir, 'A')
   A.load()
-  const slot = A.slotOf('F:/proj', 'standard')
+  const slot = A.slotOf('f:/proj', 'standard')
   slot.stats.deliveryFallbacks = 2
   slot.stats.apiLints = 3
   slot.stats.stateSaves = 4
@@ -404,10 +410,10 @@ test('stats 扩展计数落盘后重载不丢(normalizeSlot 保留未知数值/�
   slot.stats.futureNote = 'kept'
   assert.equal(A.save(), true)
   const disk = readDisk(dir)
-  assert.equal(disk.projects['F:/proj'].stats.deliveryFallbacks, 2)
+  assert.equal(disk.projects['f:/proj'].stats.deliveryFallbacks, 2)
   const B = make(dir, 'B')
   B.load()
-  const got = B.state.projects['F:/proj'].stats
+  const got = B.state.projects['f:/proj'].stats
   assert.equal(got.deliveryFallbacks, 2)
   assert.equal(got.apiLints, 3)
   assert.equal(got.stateSaves, 4)
@@ -418,31 +424,31 @@ test('stats 扩展计数落盘后重载不丢(normalizeSlot 保留未知数值/�
 test('三向合并:本地删除 + 磁盘未变 → 删除生效(不再是并集复活)', () => {
   const dir = tmpDir()
   const S = make(dir, 'S'); S.load(); S.state.boot = 'S'
-  const slot = S.slotOf('R:/p', 'standard')
+  const slot = S.slotOf('r:/p', 'standard')
   slot.roleAgents = { pm: { agentId: 'a', at: '2026-01-01 00:00:00' } }
-  S.state.activeProjects['R:/p'] = { at: '2026-01-01 00:00:00', reason: 'kickoff' }
+  S.state.activeProjects['r:/p'] = { at: '2026-01-01 00:00:00', reason: 'kickoff' }
   assert.equal(S.save(), true)
 
   // 与 deactivate/unbindAll 同序:删内存里的绑定与开工记忆,再 save
   delete slot.roleAgents.pm
-  delete S.state.activeProjects['R:/p']
+  delete S.state.activeProjects['r:/p']
   assert.equal(S.save(), true)
 
   const T = make(dir, 'T'); T.load()
-  assert.equal(T.state.projects['R:/p'].roleAgents.pm, undefined, '删除不得被磁盘旧快照复活')
-  assert.equal(T.state.activeProjects['R:/p'], undefined)
+  assert.equal(T.state.projects['r:/p'].roleAgents.pm, undefined, '删除不得被磁盘旧快照复活')
+  assert.equal(T.state.activeProjects['r:/p'], undefined)
 })
 
 test('dirty/跳过写盘:F-16b 接口(读类无变更不重写,真实变更照写)', () => {
   const dir = tmpDir()
   const S = make(dir, 'S'); S.load(); S.state.boot = 'S'
-  const slot = S.slotOf('R:/p', 'standard')
+  const slot = S.slotOf('r:/p', 'standard')
   S.pushLedger(slot, { from: 'pm', to: 'be', status: 'ok', summary: 'first' })
   assert.equal(S.save(), true)
   const written = fs.readFileSync(stateFile(dir), 'utf8')
 
   // 读类副作用(slotOf 刷新 lastSeenAt / 计数内存累加)不算真实变更
-  S.slotOf('R:/p', 'standard')
+  S.slotOf('r:/p', 'standard')
   S.state.lifetime.toolCalls += 1
   slot.stats.relayCalls += 1
   assert.equal(S.hasDirty(), false, '只有噪声字段变化时应判定为干净')
@@ -457,28 +463,28 @@ test('dirty/跳过写盘:F-16b 接口(读类无变更不重写,真实变更照�
   assert.equal(S.health.skippedSaves, 1)
 
   // 真实变更(台账)→ 必须写
-  S.pushLedger(S.state.projects['R:/p'], { from: 'be', to: 'pm', status: 'ok', summary: 'reply' })
+  S.pushLedger(S.state.projects['r:/p'], { from: 'be', to: 'pm', status: 'ok', summary: 'reply' })
   assert.equal(S.hasDirty(), true)
   assert.equal(S.save({ skipIfClean: true }), true)
-  assert.equal(readDisk(dir).projects['R:/p'].ledger.length, 2)
+  assert.equal(readDisk(dir).projects['r:/p'].ledger.length, 2)
 })
 
 test('archive 收口字段 archivedAt 透传:写入后跨 reload/合并保留', () => {
   const dir = tmpDir()
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
-  const sa = A.slotOf('R:/p', 'standard')
+  const sa = A.slotOf('r:/p', 'standard')
   sa.archivedAt = '2026-10-29 12:00:00'
   assert.equal(A.save(), true)
 
   const B = make(dir, 'B'); B.load()
-  assert.equal(B.state.projects['R:/p'].archivedAt, '2026-10-29 12:00:00')
+  assert.equal(B.state.projects['r:/p'].archivedAt, '2026-10-29 12:00:00')
   // 未知/新槽字段的双向保真:B 加自己的字段,再让 A(旧基线)save,两者都要在
-  B.state.projects['R:/p'].customField = { note: 'new-slot-field' }
+  B.state.projects['r:/p'].customField = { note: 'new-slot-field' }
   assert.equal(B.save(), true)
   assert.equal(A.save(), true)
   const disk = readDisk(dir)
-  assert.equal(disk.projects['R:/p'].archivedAt, '2026-10-29 12:00:00')
-  assert.deepEqual(disk.projects['R:/p'].customField, { note: 'new-slot-field' })
+  assert.equal(disk.projects['r:/p'].archivedAt, '2026-10-29 12:00:00')
+  assert.deepEqual(disk.projects['r:/p'].customField, { note: 'new-slot-field' })
 })
 
 test('M1 lastSaveDigest:normalizeSlot 透传、跨 reload 保留、合并取较新', () => {
@@ -487,20 +493,20 @@ test('M1 lastSaveDigest:normalizeSlot 透传、跨 reload 保留、合并取较�
   const rec2 = { relPath: 'docs/workflow/流程状态.md', sha256: 'b'.repeat(64), bytes: 2048, at: '2026-01-02 00:00:00' }
 
   const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
-  const sa = A.slotOf('R:/p', 'standard')
+  const sa = A.slotOf('r:/p', 'standard')
   sa.lastSaveDigest = rec1
   assert.equal(A.save(), true)
 
   // 新实例重载:对账引用不能丢(否则重启后 status 无法对账)
   const B = make(dir, 'B'); B.load()
-  assert.deepEqual(B.state.projects['R:/p'].lastSaveDigest, rec1)
+  assert.deepEqual(B.state.projects['r:/p'].lastSaveDigest, rec1)
   B.state.boot = 'B'
-  B.state.projects['R:/p'].lastSaveDigest = rec2
+  B.state.projects['r:/p'].lastSaveDigest = rec2
   assert.equal(B.save(), true)
 
   // A 的旧镜像不得把 B 更新的记录盖回去(取 at 新者)
   assert.equal(A.save(), true)
-  assert.deepEqual(readDisk(dir).projects['R:/p'].lastSaveDigest, rec2)
+  assert.deepEqual(readDisk(dir).projects['r:/p'].lastSaveDigest, rec2)
 
   // normalizeSlot:合法对象原样透传;非法形状复位 null(不崩)
   assert.deepEqual(normalizeSlot({ project: 'R', lastSaveDigest: rec1 }).slot.lastSaveDigest, rec1)
@@ -573,7 +579,7 @@ test('锁接管 TOCTOU:陈旧锁先 rename 再删,不留 .stale 残留', () => {
   const dir = tmpDir()
   const S = make(dir, 'S')
   S.load()
-  S.slotOf('R:/p', 'standard')
+  S.slotOf('r:/p', 'standard')
   const lock = path.join(dir, 'state.json.lock')
   fs.writeFileSync(lock, '12345 2020-01-01 00:00:00 stale-owner\n')
   const old = new Date(Date.now() - 60 * 60 * 1000)
@@ -588,7 +594,7 @@ test('锁释放 TOCTOU:锁被接管时按 nonce 校验,不删别人的锁', () =
   const dir = tmpDir()
   const S = make(dir, 'S')
   S.load()
-  S.slotOf('R:/p', 'standard')
+  S.slotOf('r:/p', 'standard')
   const lock = path.join(dir, 'state.json.lock')
   const original = fs.renameSync
   let injected = false
@@ -617,7 +623,7 @@ test('原子写:落盘前 fsync 临时文件;fsync 失败不 rename 覆盖原文
   const S = make(dir, 'A')
   S.load()
   S.state.boot = 'A'
-  S.slotOf('R:/p', 'standard')
+  S.slotOf('r:/p', 'standard')
   const originalFsync = fs.fsyncSync
   let fsyncs = 0
   fs.fsyncSync = (fd) => { fsyncs += 1; return originalFsync(fd) }
@@ -677,26 +683,26 @@ test('空槽 TTL:slotOf 不刷新 emptySince;非空清除、变空重新计时',
   const old = new Date(Date.now() - SWEEP_EMPTY_TTL_MS - 60 * 1000)
   const nowText = fmt(new Date())
 
-  const slot = S.slotOf('R:/old', 'standard')
+  const slot = S.slotOf('r:/old', 'standard')
   assert.notEqual(slot.emptySince, '', '新槽创建即记 emptySince')
   slot.createdAt = fmt(old)
   slot.emptySince = fmt(old)
   slot.lastSeenAt = nowText
-  S.slotOf('R:/old', 'standard') // 只读访问:lastSeenAt 会刷新,但 emptySince 不许动
+  S.slotOf('r:/old', 'standard') // 只读访问:lastSeenAt 会刷新,但 emptySince 不许动
   assert.equal(slot.emptySince, fmt(old), 'slotOf 不得刷新 emptySince(否则 7 天永远不到点)')
-  assert.deepEqual(S.sweepEmptySlots(), ['R:/old'], '老空槽只读后仍应到点回收')
+  assert.deepEqual(S.sweepEmptySlots(), ['r:/old'], '老空槽只读后仍应到点回收')
 
-  const fresh = S.slotOf('R:/fresh', 'standard')
+  const fresh = S.slotOf('r:/fresh', 'standard')
   fresh.createdAt = fmt(old) // createdAt 很老,但它是刚变空的
   fresh.emptySince = nowText
   assert.deepEqual(S.sweepEmptySlots(), [], 'emptySince 未到 7 天不得回收')
 
-  const busy = S.slotOf('R:/busy', 'standard')
+  const busy = S.slotOf('r:/busy', 'standard')
   busy.stats.relayCalls = 1
-  S.slotOf('R:/busy', 'standard')
+  S.slotOf('r:/busy', 'standard')
   assert.equal(busy.emptySince, '', '有内容的槽必须清空 emptySince')
   busy.stats.relayCalls = 0
-  S.slotOf('R:/busy', 'standard')
+  S.slotOf('r:/busy', 'standard')
   assert.notEqual(busy.emptySince, '', '变回空槽时必须重新开始计时')
 })
 
@@ -706,4 +712,330 @@ test('normalizeSlot:旧 teamNames 迁移到 subagentNames,旧键删除', () => {
   const { slot: norm } = normalizeSlot(slot)
   assert.deepEqual(norm.subagentNames, { pm: 'pm-abc', arch: 'arch' })
   assert.equal(Object.hasOwn(norm, 'teamNames'), false)
+})
+
+// ── WP-08:B-16 仲裁截断 / B-27 Windows 存储健壮性 ───────────────────────────
+
+test('B-16 pushArbitration:超 8192 字节记 originalBytes/truncated,不劈多字节', () => {
+  const dir = tmpDir()
+  const S = make(dir, 'A')
+  S.load()
+  const slot = S.slotOf('R:/arb', 'standard')
+  const ascii = 'x'.repeat(ARBITRATION_MSG_MAX + 100)
+  const rec = S.pushArbitration(slot, { from: 'pm', to: 'be', reason: 'limit', msg: ascii })
+  assert.equal(rec.truncated, true)
+  assert.equal(rec.originalBytes, ARBITRATION_MSG_MAX + 100)
+  assert.equal(rec.bytes, ARBITRATION_MSG_MAX)
+  assert.equal(Buffer.byteLength(rec.msg, 'utf8'), ARBITRATION_MSG_MAX)
+
+  // 多字节附件:按字节截且不能切出半个字符
+  const mb = '你'.repeat(3000) // 9000 字节
+  const rec2 = S.pushArbitration(slot, { from: 'pm', to: 'be', reason: 'deadlock', msg: mb })
+  assert.equal(rec2.truncated, true)
+  assert.equal(rec2.originalBytes, 9000)
+  assert.ok(rec2.bytes <= ARBITRATION_MSG_MAX)
+  assert.equal([...rec2.msg].length * 3, rec2.bytes, '存的是完整 code point')
+  assert.doesNotMatch(rec2.msg, /\uFFFD/)
+
+  // 未超限:不标截断
+  const rec3 = S.pushArbitration(slot, { from: 'pm', to: 'be', reason: 'limit', msg: 'short' })
+  assert.equal(rec3.truncated, false)
+  assert.equal(rec3.originalBytes, undefined)
+  assert.equal(rec3.bytes, 5)
+
+  // 取出时元数据仍在(队列是正文唯一副本)
+  const drained = S.drainArbitration(slot)
+  assert.equal(drained[0].originalBytes, ARBITRATION_MSG_MAX + 100)
+  assert.equal(drained[1].originalBytes, 9000)
+  assert.equal(drained[2].truncated, false)
+})
+
+test('B-27 renameWithRetrySync:EPERM/EBUSY 指数退避重试 3 次;其它错误立即失败', () => {
+  assert.equal(isRetryableRenameError({ code: 'EPERM' }), true)
+  assert.equal(isRetryableRenameError({ code: 'EBUSY' }), true)
+  assert.equal(isRetryableRenameError({ code: 'ENOENT' }), false)
+
+  const sleeps = []
+  let attempts = 0
+  const fake = {
+    renameSync() {
+      attempts += 1
+      if (attempts <= 2) {
+        const e = new Error('locked')
+        e.code = attempts === 1 ? 'EPERM' : 'EBUSY'
+        throw e
+      }
+      return 'moved'
+    },
+  }
+  const ok = renameWithRetrySync(fake, 'a', 'b', { sleep: (ms) => sleeps.push(ms) })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.attempts, 3)
+  assert.deepEqual(sleeps, [10, 20], '重试退避 10/20/40ms')
+
+  // 三次重试仍失败:共 4 次尝试、退避 10/20/40
+  const sleeps2 = []
+  let n = 0
+  const always = { renameSync() { n += 1; const e = new Error('busy'); e.code = 'EBUSY'; throw e } }
+  const failed = renameWithRetrySync(always, 'a', 'b', { sleep: (ms) => sleeps2.push(ms) })
+  assert.equal(failed.ok, false)
+  assert.equal(failed.attempts, 4)
+  assert.deepEqual(sleeps2, [10, 20, 40])
+
+  // 非瞬时错误:不重试
+  const sleeps3 = []
+  let m = 0
+  const denied = { renameSync() { m += 1; const e = new Error('denied'); e.code = 'EACCES'; throw e } }
+  const bad = renameWithRetrySync(denied, 'a', 'b', { sleep: (ms) => sleeps3.push(ms) })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.attempts, 1)
+  assert.deepEqual(sleeps3, [])
+})
+
+test('B-27 save 对 state.json rename 的 EPERM 瞬时失败自动重试成功', () => {
+  const dir = tmpDir()
+  const S = make(dir, 'A')
+  S.load()
+  S.state.boot = 'A'
+  S.slotOf('r:/retry', 'standard').stats.relayCalls = 1
+  const original = fs.renameSync
+  let stateRenameAttempts = 0
+  fs.renameSync = (src, dest) => {
+    if (String(dest) === stateFile(dir)) {
+      stateRenameAttempts += 1
+      if (stateRenameAttempts <= 2) {
+        const e = new Error(`simulated ${stateRenameAttempts === 1 ? 'EPERM' : 'EBUSY'}`)
+        e.code = stateRenameAttempts === 1 ? 'EPERM' : 'EBUSY'
+        throw e
+      }
+    }
+    return original(src, dest)
+  }
+  try {
+    assert.equal(S.save(), true, '瞬时 EPERM/EBUSY 重试后必须写成功')
+  } finally {
+    fs.renameSync = original
+  }
+  assert.equal(stateRenameAttempts, 3)
+  assert.equal(readDisk(dir).projects['r:/retry'].stats.relayCalls, 1, '重试后内容完整落盘')
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith('.tmp')), [])
+})
+
+test('B-27 遗留锁临时文件:清扫 .stale-*/.release-*,新文件保留', () => {
+  const dir = tmpDir()
+  const S = make(dir, 'S')
+  S.load()
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  const staleOld = path.join(dir, 'state.json.lock.stale-123-abc')
+  const releaseOld = path.join(dir, 'state.json.lock.release-456-def')
+  const staleFresh = path.join(dir, 'state.json.lock.stale-789-fresh')
+  const lockItself = path.join(dir, 'state.json.lock')
+  fs.writeFileSync(staleOld, 'x')
+  fs.writeFileSync(releaseOld, 'y')
+  fs.writeFileSync(staleFresh, 'z')
+  for (const f of [staleOld, releaseOld]) fs.utimesSync(f, old, old)
+  const swept = S.sweepStaleTmpFiles()
+  assert.ok(swept.includes('state.json.lock.stale-123-abc'))
+  assert.ok(swept.includes('state.json.lock.release-456-def'))
+  assert.equal(fs.existsSync(staleOld), false)
+  assert.equal(fs.existsSync(releaseOld), false)
+  assert.equal(fs.existsSync(staleFresh), true, '新临时文件可能正被别的进程使用,不得删')
+  assert.equal(fs.existsSync(lockItself), false, '锁文件本身不在清扫范围')
+  assert.equal(S.health.sweptLockTemps, 2)
+})
+
+// ── WP-09 根 key 归一 / state.json 迁移 ──────────────────────────────────────
+
+/** 构造一个带内容的槽(createdAt 可控,ledger 行数可控)。 */
+function slotAt(project, at, profile, ledgerRows) {
+  const slot = Object.assign(newSlot(), { project, profile, createdAt: at })
+  for (let i = 0; i < (ledgerRows || 0); i += 1) {
+    slot.ledger.push({ ts: 'T', from: 'pm', to: 'be', status: 'ok', summary: `row${i}` })
+  }
+  return slot
+}
+
+test('WP-09 canonicalizeStateRoots:旧 key 归一、冲突保留最新/最多、迁移记录、二次幂等', () => {
+  const empty = {
+    version: 1, projects: {}, projectQuarantine: {}, activeProjects: {},
+    activeProfiles: {}, presetSuppressed: {}, dedupe: {},
+  }
+  // 已经是 canonical 的键:不迁移、不产生记录
+  const same = canonicalizeStateRoots(Object.assign({}, empty, {
+    projects: { 'r:/same': slotAt('r:/same', '2026-01-01 00:00:00', 'standard', 1) },
+  }))
+  assert.equal(same.changed, false)
+  assert.deepEqual(same.records, [])
+  assert.equal(same.state.migrations, undefined, '未迁移不得凭空写 migrations')
+
+  const out = canonicalizeStateRoots({
+    ...empty,
+    projects: {
+      'R:/P': slotAt('R:/P', '2026-01-01 00:00:00', 'old', 1),
+      'r:/P/': slotAt('r:/P/', '2026-02-01 00:00:00', 'newest', 0),
+      'r:/P': slotAt('r:/P', '2026-01-15 00:00:00', 'canonical', 5),
+    },
+    activeProjects: { 'R:/P': { at: '2026-01-01 00:00:00' }, 'r:/P/': { at: '2026-02-01 00:00:00' } },
+    activeProfiles: { 'R:/P': 'standard', 'r:/P/': 'standard' },
+    presetSuppressed: { 'R:/P': { at: '2026-01-01 00:00:00' } },
+  })
+  assert.equal(out.changed, true)
+  assert.deepEqual(Object.keys(out.state.projects), ['r:/P'])
+  assert.equal(out.state.projects['r:/P'].profile, 'newest', '同一 canonical key 冲突时最新 at 胜出')
+  assert.equal(out.state.projects['r:/P'].project, 'r:/P', '槽的 project 字段同步成 canonical')
+  assert.deepEqual(Object.keys(out.state.activeProjects), ['r:/P'])
+  assert.equal(out.state.activeProjects['r:/P'].at, '2026-02-01 00:00:00')
+  assert.deepEqual(Object.keys(out.state.activeProfiles), ['r:/P'])
+  assert.equal(out.state.activeProfiles['r:/P'], 'standard')
+  assert.equal(out.state.schemaVersion, ROOT_STATE_SCHEMA)
+  assert.match(String(out.state.migratedAt), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+  const rows = out.state.migrations
+  const byFrom = {}
+  for (const r of rows) byFrom[`${r.field}|${r.from}`] = r
+  assert.equal(byFrom['projects|R:/P'].to, 'r:/P')
+  assert.equal(byFrom['projects|R:/P'].reason, 'root-conflict')
+  assert.equal(byFrom['projects|r:/P/'].to, 'r:/P')
+  assert.equal(byFrom['projects|r:/P/'].reason, 'root-conflict')
+  assert.ok(byFrom['projects|R:/P'].keptBytes > 0)
+  assert.ok(byFrom['projects|R:/P'].droppedBytes > 0)
+  assert.equal(byFrom['activeProjects|R:/P'].reason, 'root-canonical')
+  assert.equal(byFrom['activeProjects|r:/P/'].reason, 'root-conflict')
+  assert.equal(byFrom['activeProfiles|R:/P'].to, 'r:/P')
+  assert.equal(byFrom['presetSuppressed|R:/P'].to, 'r:/P')
+  // 本来就是 canonical 的 'r:/P' 不产生迁移记录
+  assert.equal(rows.some((r) => r.from === 'r:/P'), false)
+  assert.equal(rows.some((r) => !r.from || !r.to || !r.reason || !r.at), false, '每条形如 {at,from,to,reason,...}')
+
+  // 同一份样本的二次调用:改动数为 0、记录不追加(幂等)
+  const again = canonicalizeStateRoots(JSON.parse(JSON.stringify(out.state)))
+  assert.equal(again.changed, false)
+  assert.equal(again.records.length, 0)
+  assert.deepEqual(again.state.migrations, out.state.migrations)
+
+  // 平手 at 时"内容最多"胜出
+  const tie = canonicalizeStateRoots(Object.assign({}, empty, {
+    projects: {
+      'R:/T': slotAt('R:/T', '2026-01-01 00:00:00', 'small', 0),
+      'r:/T': slotAt('r:/T', '2026-01-01 00:00:00', 'big', 3),
+    },
+  }))
+  assert.equal(tie.state.projects['r:/T'].profile, 'big')
+})
+
+test('WP-09 state.json 迁移:load 先备份、写回 canonical;第二次 load 幂等不再备份', () => {
+  const dir = tmpDir()
+  const raw = JSON.stringify({
+    version: 1,
+    boot: 'OLD',
+    projects: {
+      'R:/Demo': slotAt('R:/Demo', '2020-01-01 00:00:00', 'standard', 2),
+      'r:/Demo': slotAt('r:/Demo', '2026-01-01 00:00:00', 'standard', 1),
+    },
+    activeProjects: {
+      'R:/Demo': { at: '2020-01-01 00:00:00', reason: 'kickoff' },
+      'r:/Demo/': { at: '2026-01-01 00:00:00', reason: 'kickoff' },
+    },
+    activeProfiles: { 'R:/Demo': 'standard' },
+    presetSuppressed: { 'R:/Demo': { at: '2020-01-01 00:00:00' } },
+    dedupe: {},
+  }, null, 1)
+  fs.writeFileSync(stateFile(dir), raw)
+
+  const A = make(dir, 'A')
+  const res = A.load()
+  assert.equal(res.ok, true)
+  assert.equal(res.migration, 'ok')
+  assert.equal(A.health.migration, 'ok')
+  assert.ok(A.health.migrationCount > 0, '回执/健康度要能看见迁移了多少条')
+  assert.match(String(res.migrationBackup), /state\.json\.bak-/)
+  assert.match(String(res.migrationBackup), /state\.json\.bak-\d{14}$/, '备份名带时间戳')
+
+  const disk = readDisk(dir)
+  assert.equal(disk.projects['R:/Demo'], undefined, '旧 key 必须消失(否则会继续分裂)')
+  assert.ok(disk.projects['r:/Demo'], '归一后的槽必须写回磁盘')
+  assert.equal(disk.projects['r:/Demo'].profile, 'standard')
+  assert.equal(disk.activeProjects['R:/Demo'], undefined)
+  assert.equal(disk.activeProjects['r:/Demo'].reason, 'kickoff')
+  assert.equal(disk.activeProfiles['R:/Demo'], undefined)
+  assert.equal(disk.activeProfiles['r:/Demo'], 'standard')
+  assert.equal(disk.presetSuppressed['R:/Demo'], undefined)
+  assert.ok(disk.presetSuppressed['r:/Demo'])
+  assert.equal(disk.schemaVersion, ROOT_STATE_SCHEMA)
+  assert.ok(String(disk.migratedAt).length > 0)
+  assert.ok(Array.isArray(disk.migrations) && disk.migrations.length >= 4, JSON.stringify(disk.migrations))
+
+  const baks = fs.readdirSync(dir).filter((n) => /^state\.json\.bak-/.test(n))
+  assert.equal(baks.length, 1, '迁移备份只写一次')
+  assert.equal(fs.readFileSync(path.join(dir, baks[0]), 'utf8'), raw, '备份必须是迁移前的原始字节')
+
+  // 迁移后三个等价写法命中同一个槽
+  assert.equal(A.slotOf('R:/Demo', undefined), A.slotOf('r:/Demo/', undefined))
+  assert.equal(A.slotOf('r:\\Demo', undefined), A.slotOf('r:/Demo', undefined))
+
+  // 第二次 load:已无旧 key → 不再备份、不再新增迁移记录、不改写文件
+  const before = fs.readFileSync(stateFile(dir), 'utf8')
+  const B = make(dir, 'B')
+  const res2 = B.load()
+  assert.equal(res2.migration, undefined)
+  assert.equal(B.health.migration, '', '没有迁移发生就不该报迁移态')
+  assert.equal(fs.readdirSync(dir).filter((n) => /^state\.json\.bak-/.test(n)).length, 1, '第二次不得再备份')
+  assert.deepEqual(readDisk(dir).migrations, disk.migrations, '第二次不得新增迁移记录')
+  assert.equal(fs.readFileSync(stateFile(dir), 'utf8'), before, '第二次 load 不应重写 state.json')
+})
+
+test('WP-09 迁移备份失败:不写盘、回 migration_failed + 备份路径', () => {
+  const dir = tmpDir()
+  const raw = JSON.stringify({
+    version: 1, projects: { 'R:/P': slotAt('R:/P', '2020-01-01 00:00:00', 'standard', 1) },
+    activeProjects: {}, activeProfiles: {}, presetSuppressed: {}, dedupe: {},
+  }, null, 1)
+  fs.writeFileSync(stateFile(dir), raw)
+  const originalCopy = fs.copyFileSync
+  fs.copyFileSync = () => { const e = new Error('EPERM: simulated'); e.code = 'EPERM'; throw e }
+  try {
+    const S = make(dir, 'X')
+    // 迁移需要锁:此处不模拟锁冲突,只看备份失败路径
+    const res = S.load()
+    assert.equal(res.migration, 'failed')
+    assert.equal(res.migrationCode, 'backup')
+    assert.match(String(res.migrationError), /备份失败|未写盘/)
+    assert.match(String(res.migrationBackup), /state\.json\.bak-/)
+    assert.equal(fs.readFileSync(stateFile(dir), 'utf8'), raw, '迁移失败不得改写 state.json')
+    // 内存态仍是可用的(旧 key 已在内存归一),但绝不能再写盘成"无备份的迁移"
+    assert.ok(S.state.projects['r:/P'])
+  } finally {
+    fs.copyFileSync = originalCopy
+  }
+  // 恢复后再次 load 能正常迁移
+  const ok = make(dir, 'Y')
+  assert.equal(ok.load().migration, 'ok')
+  assert.ok(readDisk(dir).projects['r:/P'])
+})
+
+test('WP-09 迁移写盘失败:磁盘原样保留、回 migration_failed + 备份', () => {
+  const dir = tmpDir()
+  const raw = JSON.stringify({
+    version: 1, projects: { 'R:/W': slotAt('R:/W', '2020-01-01 00:00:00', 'standard', 1) },
+    activeProjects: {}, activeProfiles: {}, presetSuppressed: {}, dedupe: {},
+  }, null, 1)
+  fs.writeFileSync(stateFile(dir), raw)
+  const originalRename = fs.renameSync
+  fs.renameSync = (src, dest) => {
+    if (String(dest) === stateFile(dir)) {
+      const e = new Error('EACCES: simulated'); e.code = 'EACCES'; throw e
+    }
+    return originalRename(src, dest)
+  }
+  try {
+    const S = make(dir, 'Z')
+    const res = S.load()
+    assert.equal(res.migration, 'failed')
+    assert.equal(res.migrationCode, 'write')
+    assert.match(String(res.migrationError), /未写盘|备份在/)
+    assert.equal(fs.readFileSync(stateFile(dir), 'utf8'), raw, '写盘失败必须保留原文件')
+    const baks = fs.readdirSync(dir).filter((n) => /^state\.json\.bak-/.test(n))
+    assert.equal(baks.length, 1, '失败前已备份(可回滚/取证)')
+  } finally {
+    fs.renameSync = originalRename
+  }
 })

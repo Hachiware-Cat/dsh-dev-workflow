@@ -318,8 +318,8 @@ test('F-03 回复闭合:投递失败时原等待边(含 since)保留并给 nextA
   const h = build()
   try {
     seedTeamSlot(h)
-    // ① pm 问 arch 成功 → 等待边 pm→arch 建立
-    const first = await call(h, { to: 'arch', msg: '问题A' })
+    // ① pm 问 arch 成功 → 等待边 pm→arch 建立(pm 自己发起,不是主会话代记)
+    const first = await call(h, { to: 'arch', msg: '问题A' }, h.execFor('role-pm'))
     assert.equal(first.status, 'ok')
     assert.equal(h.slot.coord.waiting.pm, 'arch')
     const sinceBefore = h.slot.coord.waitMeta.pm.since
@@ -356,33 +356,63 @@ test('F-03 回复闭合:投递失败时原等待边(含 since)保留并给 nextA
   } finally { h.cleanup() }
 })
 
-test('noDeliver:不投递、台账写「仅判定(未投递)」、不占去重', async () => {
+test('noDeliver:干跑不投递、不写台账、不落盘、不占去重', async () => {
   const h = build()
   try {
     seedTeamSlot(h)
+    const beforeSave = h.saveCalls.count
     const res = await call(h, { to: 'arch', msg: 'M4', noDeliver: true })
     assert.equal(res.status, 'dry_run')
     assert.equal(res.delivery.via, 'none')
     assert.equal(res.delivery.delivered, false)
     assert.equal(h.teamCalls.sendMessage.length, 0)
-    assert.equal(h.slot.ledger.at(-1).status, '— 仅判定(未投递)')
+    assert.equal(h.slot.ledger.length, 0, '干跑不得写台账')
     assert.equal(Object.keys(h.store.state.dedupe).length, 0)
+    assert.equal(res.persisted, undefined, '干跑不得落盘')
+    assert.equal(h.saveCalls.count, beforeSave, '干跑不得调用 store.save')
     const text = render(h, res)
     assert.match(text, /仅判定,正文未投递/)
     assert.doesNotMatch(text, /投递:✓/)
   } finally { h.cleanup() }
 })
 
-test('档案 autoDeliver=false:同样只判定不投递,台账不写已转发', async () => {
+test('档案 autoDeliver=false:同样只判定不投递,不写台账/不落盘', async () => {
   const h = build({ profile: makeProfile({ relay: { limit: 5, windowMs: 600000, autoDeliver: false, waitTimeoutMs: 900000, replyClosesWait: true } }) })
   try {
     seedTeamSlot(h)
+    const beforeSave = h.saveCalls.count
     const res = await call(h, { to: 'arch', msg: 'M5' })
     assert.equal(res.status, 'dry_run')
     assert.equal(h.teamCalls.sendMessage.length, 0)
     assert.equal(res.delivery.delivered, false)
-    assert.equal(h.slot.ledger.at(-1).status, '— 仅判定(未投递)')
-    assert.match(h.slot.ledger.at(-1).note, /autoDeliver=false|仅做编排判定/)
+    assert.equal(h.slot.ledger.length, 0, 'autoDeliver=false 也是干跑,不得写台账')
+    assert.equal(res.persisted, undefined)
+    assert.equal(h.saveCalls.count, beforeSave)
+  } finally { h.cleanup() }
+})
+
+test('B-15 干跑零副作用:预置超时等待也不释放、不写台账、不落盘', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const expiredSince = Date.now() - 2 * 900000
+    h.slot.coord = {
+      waiting: { pm: 'arch' },
+      waitMeta: { pm: { to: 'arch', ts: '2026-01-01 00:00:00', since: expiredSince, msg: 'expired' } },
+      relayTs: {},
+    }
+    const beforeSave = h.saveCalls.count
+    const beforeLedger = h.slot.ledger.length
+    const beforeSnap = JSON.stringify(h.slot.coord)
+    const res = await call(h, { to: 'qa', msg: '干跑', noDeliver: true }, h.execFor('role-pm'))
+    assert.equal(res.status, 'dry_run')
+    assert.equal(h.slot.coord.waiting.pm, 'arch', '干跑不得释放超时等待边')
+    assert.equal(JSON.stringify(h.slot.coord), beforeSnap, '干跑不得改等待图快照')
+    assert.equal(h.slot.ledger.length, beforeLedger, '干跑不得写「超时释放」台账')
+    assert.equal(h.slot.ledger.some((r) => r.status === '⏱ 超时释放'), false)
+    assert.equal(res.timedOut, undefined)
+    assert.equal(res.persisted, undefined)
+    assert.equal(h.saveCalls.count, beforeSave, '干跑不得 save/persist')
   } finally { h.cleanup() }
 })
 
@@ -390,8 +420,8 @@ test('busy 并线:真实送达记「🔀 并线送达」,等待图不改写', as
   const h = build()
   try {
     seedTeamSlot(h)
-    await call(h, { to: 'arch', msg: 'M6-1' })
-    const res = await call(h, { to: 'qa', msg: 'M6-2' })
+    await call(h, { to: 'arch', msg: 'M6-1' }, h.execFor('role-pm'))
+    const res = await call(h, { to: 'qa', msg: 'M6-2' }, h.execFor('role-pm'))
     assert.equal(res.status, 'busy')
     assert.equal(res.coordination, 'busy')
     assert.equal(res.delivery.ok, true)
@@ -405,10 +435,10 @@ test('busy 并线投递失败:记「⚠️ 并线失败」,等待图仍指向原
   const h = build()
   try {
     seedTeamSlot(h)
-    await call(h, { to: 'arch', msg: 'M7-1' })
+    await call(h, { to: 'arch', msg: 'M7-1' }, h.execFor('role-pm'))
     h.teamModes.send = 'throw-contract'
     h.subModes.send = 'throw'
-    const res = await call(h, { to: 'qa', msg: 'M7-2' })
+    const res = await call(h, { to: 'qa', msg: 'M7-2' }, h.execFor('role-pm'))
     // 顶层状态如实报投递失败;coordination 仍保留 busy 语义
     assert.equal(res.status, 'delivery_failed')
     assert.equal(res.coordination, 'busy')
@@ -426,14 +456,14 @@ test('窗口熔断:正文进仲裁队列、台账写「🔴 熔断-超限」、�
   const h = build({ profile: makeProfile({ relay: { limit: 1, windowMs: 600000, autoDeliver: true, waitTimeoutMs: 900000, replyClosesWait: true } }) })
   try {
     seedTeamSlot(h)
-    await call(h, { to: 'arch', msg: 'M8-1' })
+    await call(h, { to: 'arch', msg: 'M8-1' }, h.execFor('role-pm'))
     await call(h, { action: 'release', from: 'pm' })
-    const res = await call(h, { to: 'arch', msg: 'M8-2' })
+    const res = await call(h, { to: 'arch', msg: 'M8-2' }, h.execFor('role-pm'))
     assert.equal(res.status, 'limit')
     assert.equal(h.slot.arbitration.length, 1)
     assert.equal(h.slot.arbitration[0].msg, 'M8-2')
     assert.equal(h.slot.ledger.at(-1).status, '🔴 熔断-超限')
-    assert.match(h.slot.ledger.at(-1).note, /升级已投 @qa/)
+    assert.match(h.slot.ledger.at(-1).note, /升级已投 @\(主会话\)/)
     assert.ok(res.arbitrationHint)
     assert.match(render(h, res), /熔断|arbitrate/)
   } finally { h.cleanup() }
@@ -472,7 +502,7 @@ test('超时释放前置:过期等待在 send 前释放;status 只读,cleanup �
       waitMeta: { pm: { to: 'arch', ts: '2026-01-01 00:00:00', since: Date.now() - 2 * 900000, msg: 'old' } },
       relayTs: {},
     }
-    const res = await call(h, { to: 'arch', msg: 'M10' })
+    const res = await call(h, { to: 'arch', msg: 'M10' }, h.execFor('role-pm'))
     assert.equal(res.status, 'ok')
     assert.equal(res.coordination, 'done', '过期等待应已释放,本次是正常转发而不是 busy')
     assert.equal(res.timedOut.length, 1)
@@ -641,11 +671,11 @@ test('duplicate 早返回也要把"顺手释放的超时等待"落盘', async ()
   const h = build()
   try {
     seedTeamSlot(h)
-    await call(h, { to: 'arch', msg: 'DUP' })
+    await call(h, { to: 'arch', msg: 'DUP' }, h.execFor('role-pm'))
     // 让刚建立的等待变成"已超时"(改的是进程内 coordinator 实例,不是快照)
     const coord = h.api.coordinatorFor(ROOT, h.rt.resolveProfile(ROOT, undefined).profile)
     coord.waitMeta.pm.since = Date.now() - 2 * 900000
-    const dup = await call(h, { to: 'arch', msg: 'DUP' })
+    const dup = await call(h, { to: 'arch', msg: 'DUP' }, h.execFor('role-pm'))
     assert.equal(dup.status, 'duplicate')
     assert.equal(dup.timedOut.length, 1)
     assert.equal(h.slot.ledger.at(-1).status, '⏱ 超时释放')
@@ -710,9 +740,9 @@ test('F-02 kickoff:回执汇总「主会话放行未确认需求」的 bypassed:
     },
   })
   try {
-    const res = await call(h, { action: 'kickoff', goal: 'F-02 验证' })
+    const res = await call(h, { action: 'kickoff', goal: 'F-02 验证', roles: ['all'] })
     assert.equal(res.status, 'ok')
-    assert.ok(spawnCalls.includes('arch'), 'kickoff 应逐个派角色')
+    assert.ok(spawnCalls.includes('arch'), 'kickoff 应逐个派角色(显式 roles=all)')
     // F-02:留痕字段与 relay_spawn 同口径(spawnRole 判门,这里只汇总)
     assert.ok(Array.isArray(res.bypassed))
     assert.deepEqual(res.bypassed, ['arch'])
@@ -725,7 +755,7 @@ test('F-02 kickoff:回执汇总「主会话放行未确认需求」的 bypassed:
   // 没有放行时也必须回空数组:调用方不需要判 undefined
   const h2 = build()
   try {
-    const res2 = await call(h2, { action: 'kickoff', goal: 'F-02 无放行' })
+    const res2 = await call(h2, { action: 'kickoff', goal: 'F-02 无放行', roles: ['all'] })
     assert.ok(Array.isArray(res2.bypassed), 'bypassed 必须是数组')
     assert.deepEqual(res2.bypassed, [])
     assert.doesNotMatch(render(h2, res2), /未确认即派活/)
@@ -937,7 +967,7 @@ test('主会话回覆角色:省略 from 也按 (主会话) 推断,闭合等待�
     const row = h.slot.ledger.at(-1)
     assert.equal(row.from, '(主会话)', '台账发起方必须是主会话,不能自指 @pm')
     assert.equal(row.to, 'pm')
-    assert.equal(row.status, '✅ 已转发')
+    assert.equal(row.status, '✅ 回覆', '回覆应记「已回覆」而不是「已转发等待回答」')
   } finally { h.cleanup() }
 })
 
@@ -950,6 +980,97 @@ test('主会话给空闲协调者发消息:省略 from → (主会话),不产生
     assert.equal(res.from, '(主会话)')
     assert.equal(h.slot.coord.waiting.pm, undefined, '不能出现 waiting.pm = pm 的自环')
     assert.equal(h.slot.coord.waiting['(主会话)'], undefined, '主会话不持有等待边')
+  } finally { h.cleanup() }
+})
+
+// ── WP-07 协作身份 / 回复闭合(B-04 / B-07 / A-03) ──────────────────────────
+
+test('B-04: 回覆者自己也在等别人时,提问方的等待边仍闭合;回覆者原边保留', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    // pm 问 arch → pm 等 arch
+    const a = await call(h, { to: 'arch', msg: '问1' }, h.execFor('role-pm'))
+    assert.equal(a.status, 'ok')
+    assert.equal(h.slot.coord.waiting.pm, 'arch')
+    // arch 问 qa → arch 也在等(旧实现会让下面的回覆变成 busy,pm 白等)
+    const b = await call(h, { to: 'qa', msg: '问2' }, h.execFor('role-arch'))
+    assert.equal(b.status, 'ok')
+    assert.equal(h.slot.coord.waiting.arch, 'qa')
+    // arch 回覆 pm:不回覆者自己的等待影响闭合
+    const r = await call(h, { to: 'pm', msg: '答1' }, h.execFor('role-arch'))
+    assert.equal(r.status, 'ok')
+    assert.equal(r.coordination, 'done')
+    assert.equal(r.replyMode, true)
+    assert.equal(h.slot.coord.waiting.pm, undefined, '提问方等待边必须闭合(不能白等 900s)')
+    assert.equal(h.slot.coord.waiting.arch, 'qa', '回覆者自己的等待边保留')
+    assert.match(String(r.replyClosed), /@pm/)
+    const text = render(h, r)
+    assert.match(text, /本次按\*\*回覆\*\*处理/)
+  } finally { h.cleanup() }
+})
+
+test('B-07: 主会话给非协调者发消息省略 from → (主会话),不建立 @pm 假等待', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const res = await call(h, { to: 'arch', msg: '问 arch' }, h.exec)
+    assert.equal(res.status, 'ok')
+    assert.equal(res.from, '(主会话)', '主会话省略 from 一律记 (主会话)')
+    assert.equal(h.slot.coord.waiting.pm, undefined, '不得把 @pm 变成假等待者')
+    assert.equal(h.slot.coord.waiting['(主会话)'], undefined, '主会话不持有等待边')
+    assert.equal(h.slot.ledger.at(-1).from, '(主会话)')
+    assert.equal(h.slot.ledger.at(-1).to, 'arch')
+    assert.equal(res.delegatedByMain, undefined)
+  } finally { h.cleanup() }
+})
+
+test('B-07: 主会话显式 from=pm 代记账 → 不建 @pm 等待边,回执点名「代记账」', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const res = await call(h, { from: 'pm', to: 'arch', msg: '代 pm 派活' }, h.exec)
+    assert.equal(res.status, 'ok')
+    assert.equal(res.from, 'pm')
+    assert.equal(res.delegatedByMain, 'pm')
+    assert.equal(h.slot.coord.waiting.pm, undefined, '被代记的角色不是真正的等待者')
+    assert.match(String(res.note), /代 @pm 记账/)
+    assert.match(render(h, res), /代 @pm 记账/)
+  } finally { h.cleanup() }
+})
+
+test('A-03: 投递层抛错 → 不冒异常、回滚去重、不留假等待', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.rt.delivery.deliver = () => { throw new Error('boom') }
+    const res = await call(h, { to: 'arch', msg: '抛错测试' }, h.execFor('role-pm'))
+    assert.equal(res.status, 'delivery_failed')
+    assert.equal(res.delivery.ok, false)
+    assert.match(String(res.delivery.reason), /抛错|boom/)
+    assert.equal(h.slot.coord.waiting.pm, undefined, '投递失败不得留下等待边')
+    assert.equal(res.dedupeRolledBack, true, '失败要回滚去重')
+    assert.equal(res.windowRolledBack, true, '失败不得占用熔断窗口')
+    const coord = h.api.coordinatorFor(ROOT, h.rt.resolveProfile(ROOT, undefined).profile)
+    assert.equal(Object.values(coord.relayTs).every((a) => !Array.isArray(a) || a.length === 0), true, '窗口戳已回滚')
+    const retry = await call(h, { to: 'arch', msg: '抛错测试' }, h.execFor('role-pm'))
+    assert.notEqual(retry.status, 'duplicate', '失败后同一句话应能直接重发')
+  } finally { h.cleanup() }
+})
+
+test('B-04: 目标超时释放后的迟到回覆按 reply 投递,不重建等待边', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    await call(h, { to: 'arch', msg: '问' }, h.execFor('role-pm'))
+    const coord = h.api.coordinatorFor(ROOT, h.rt.resolveProfile(ROOT, undefined).profile)
+    coord.waitMeta.pm.since = Date.now() - 2 * 900000
+    const reply = await call(h, { to: 'pm', msg: '迟到回覆' }, h.execFor('role-arch'))
+    assert.equal(reply.status, 'ok')
+    assert.equal(reply.replyExpired, true)
+    assert.equal(h.slot.coord.waiting.pm, undefined, '超时后回覆不得重建等待边')
+    assert.equal(h.slot.coord.waiting.arch, undefined, '回覆者也不该因此变成等待者')
+    assert.equal(h.slot.ledger.at(-1).status, '✅ 回覆(超时后)')
   } finally { h.cleanup() }
 })
 
@@ -976,7 +1097,7 @@ test('B-09 kickoff 全员派失败:status=failed,不激活/不清归档/不写�
     h.slot.archivedAt = '2026-01-01 00:00:00'
     const savesBefore = h.saveCalls.count
     h.rt.spawn = async () => ({ status: 'error', note: 'startActivation TypeError' })
-    const res = await call(h, { action: 'kickoff', goal: 'x' })
+    const res = await call(h, { action: 'kickoff', goal: 'x', roles: ['all'] })
     assert.equal(res.status, 'failed')
     assert.equal(res.spawned.length, 0)
     assert.equal(res.failed.length, 3)
@@ -994,13 +1115,44 @@ test('B-09 kickoff 全部被需求门拦下:status=deferred,不激活/不写文�
     h.rt.markActive = () => { markActiveCalls += 1; return true }
     const savesBefore = h.saveCalls.count
     h.rt.spawn = async () => ({ status: 'deferred', requirement: { state: 'unregistered' } })
-    const res = await call(h, { action: 'kickoff', goal: 'x' })
+    const res = await call(h, { action: 'kickoff', goal: 'x', roles: ['all'] })
     assert.equal(res.status, 'deferred')
     assert.equal(res.deferred.length, 3)
     assert.match(String(res.note), /需求确认门/)
     assert.equal(markActiveCalls, 0)
     assert.equal(h.saveCalls.count, savesBefore)
   } finally { h.cleanup() }
+})
+
+test('D-6 kickoff 默认只派协调者;roles=["all"] 才一次派齐', async () => {
+  const calls = []
+  const h = build({
+    spawn: (arg) => {
+      calls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(h, { action: 'kickoff', goal: '默认只派协调者' })
+    assert.equal(res.status, 'ok')
+    assert.deepEqual(calls, ['pm'], '默认只派协调者,不再一次派齐生产角色')
+    assert.equal(res.rolesDefaulted, true)
+    assert.match(render(h, res), /默认\*\*只派协调者\*\*/)
+    assert.match(render(h, res), /roles=\["all"\]/)
+  } finally { h.cleanup() }
+
+  const calls2 = []
+  const h2 = build({
+    spawn: (arg) => {
+      calls2.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const all = await call(h2, { action: 'kickoff', goal: '全派', roles: ['all'], bypass: true })
+    assert.deepEqual(calls2.sort(), ['arch', 'pm', 'qa'].sort())
+    assert.equal(all.rolesDefaulted, false)
+  } finally { h2.cleanup() }
 })
 
 
@@ -1101,5 +1253,276 @@ test('B-10 archive 跨项目:只删本项目任务;其它项目/无标签旧任�
     assert.deepEqual(res.tasksKeptOtherProject, ['b1'])
     assert.deepEqual(res.tasksKeptUntagged, ['u1'])
     assert.match(String(res.note), /保守.*未删除/)
+  } finally { h.cleanup() }
+})
+
+// ── WP-08 等待图/熔断/仲裁/存储(B-15/B-16/B-17/B-18/A-01/A-02/M-07/M-10) ──
+
+test('B-18 死锁:拆环通知是 notice,不是 main 正文;deliveries 统计不涨、去重按正文回滚', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.slot.coord = {
+      waiting: { pm: 'arch', arch: 'qa' },
+      waitMeta: {
+        pm: { to: 'arch', ts: '2026-01-01 00:00:00', since: Date.now() - 1000, msg: 'a' },
+        arch: { to: 'qa', ts: '2026-01-01 00:00:00', since: Date.now() - 1000, msg: 'b' },
+      },
+      relayTs: {},
+    }
+    // qa→pm 会成环;拆环会清掉 pm、arch,并给 pm(即本次 to)发一条拆环通知
+    const res = await call(h, { from: 'qa', to: 'pm', msg: 'B-18 正文' })
+    assert.equal(res.status, 'deadlock')
+    assert.equal(res.delivery, null, 'main 不得取到发给 @pm 的拆环通知')
+    const toPm = res.deliveries.filter((d) => d.role === 'pm')
+    assert.ok(toPm.length >= 1, 'pm 应收到拆环通知')
+    assert.ok(toPm.every((d) => d.kind === 'notice'), '发给 pm 的只能是 notice,不能是 forward')
+    assert.equal(res.deliveries.some((d) => d.kind === 'forward'), false, '死锁时正文不投递,不存在 forward')
+    assert.ok(res.deliveries.every((d) => ['forward', 'notice', 'escalate'].indexOf(d.kind) !== -1))
+    assert.equal(h.slot.stats.deliveries, 0, '拆环通知不得计入 deliveries')
+    assert.equal(h.slot.stats.deliveryFailures, 0, '拆环通知成功也不代表正文投递失败计数')
+    assert.equal(res.dedupeRolledBack, true, '正文没送达,去重必须回滚')
+    assert.equal(Object.keys(h.store.state.dedupe).length, 0)
+  } finally { h.cleanup() }
+})
+
+test('B-16 仲裁截断可审计:peek/drain 回执与 render 写明「原文已截断,共 N 字节」', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const originalBytes = 9000
+    h.slot.arbitration = [{
+      ts: 'T', from: 'be', to: 'arch', reason: 'limit',
+      msg: 'x'.repeat(8192), bytes: 8192, originalBytes, truncated: true,
+    }]
+    const peek = await call(h, { action: 'arbitrate' })
+    assert.equal(peek.mode, 'peek', JSON.stringify(peek))
+    assert.equal(peek.truncatedCount, 1)
+    assert.equal(peek.events[0].bytes, 8192, 'bytes 是入库字节,不能被原文长度冒充')
+    assert.equal(peek.events[0].originalBytes, originalBytes)
+    assert.equal(peek.events[0].truncated, true)
+    assert.match(peek.note, /原文已截断,共 9000 字节/)
+    const peekText = render(h, peek)
+    assert.match(peekText, /原文已截断,共 9000 字节/)
+    assert.doesNotMatch(peekText, /\[limit\] 9000B/, '不得用截断后的长度冒充全文')
+
+    const drained = await call(h, { action: 'arbitrate', drain: true })
+    assert.equal(drained.mode, 'drain')
+    assert.equal(drained.count, 1)
+    assert.equal(drained.truncatedCount, 1)
+    assert.equal(drained.events[0].truncated, true)
+    assert.equal(drained.events[0].originalBytes, originalBytes)
+    assert.match(String(drained.events[0].note), /原文已截断,共 9000 字节/)
+    assert.match(drained.note, /原文已截断,共 9000 字节/)
+    assert.match(render(h, drained), /原文已截断,共 9000 字节/)
+    assert.equal(h.slot.arbitration.length, 0)
+  } finally { h.cleanup() }
+})
+
+test('B-17 旧等待边:hydrate 后 since>0/legacy,status 可见,cleanup 对 since<=0 fail-safe 释放', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.slot.coord = {
+      waiting: { pm: 'arch' },
+      waitMeta: { pm: { to: 'arch', ts: '2026-01-01 00:00:00', msg: 'legacy edge' } },
+      relayTs: {},
+    }
+    const st = await call(h, { action: 'status' })
+    assert.ok(st.waiting.pm, '旧边必须保留')
+    assert.equal(st.waiting.pm.legacy, true, 'status 应标出旧快照边')
+    assert.equal(typeof st.waiting.pm.ageSec, 'number', '补 since 后必须能算出年龄')
+
+    const profile = h.rt.resolveProfile(ROOT, undefined).profile
+    const coord = h.api.coordinatorFor(ROOT, profile)
+    assert.ok(Number(coord.waitMeta.pm.since) > 0, '水合必须补 since')
+    assert.equal(coord.waitMeta.pm.legacy, true)
+
+    // fail-safe:即便又出现 since<=0,也按超时处理而不是永不超时
+    coord.waitMeta.pm.since = 0
+    const cl = await call(h, { action: 'cleanup' })
+    assert.equal(cl.released.length, 1)
+    assert.equal(cl.released[0].role, 'pm')
+    assert.equal(cl.released[0].legacy, true)
+    assert.equal(h.slot.coord.waiting.pm, undefined)
+    assert.match(h.slot.ledger.at(-1).note, /fail-safe/)
+  } finally { h.cleanup() }
+})
+
+test('A-01/M-07 status 只读图扫描:有环报 waitCycles/suspectedDeadlock,不释放不落盘', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const since = Date.now() - 1000
+    h.slot.coord = {
+      waiting: { pm: 'arch', arch: 'qa', qa: 'pm' },
+      waitMeta: {
+        pm: { to: 'arch', ts: 'T', since, msg: 'a' },
+        arch: { to: 'qa', ts: 'T', since, msg: 'b' },
+        qa: { to: 'pm', ts: 'T', since, msg: 'c' },
+      },
+      relayTs: {},
+    }
+    const beforeSave = h.saveCalls.count
+    const beforeSnap = JSON.stringify(h.slot.coord)
+    const st = await call(h, { action: 'status' })
+    assert.equal(st.suspectedDeadlock, true)
+    assert.deepEqual(st.waitCycles, [['arch', 'qa', 'pm']])
+    assert.equal(JSON.stringify(h.slot.coord), beforeSnap, 'status 不得改等待图')
+    assert.equal(h.saveCalls.count, beforeSave, 'status 不得落盘')
+    assert.equal(st.persisted, undefined)
+    const text = render(h, st)
+    assert.match(text, /疑似死锁/)
+    assert.match(text, /未自动释放/)
+    assert.match(text, /relay action=release/)
+    assert.match(text, /cleanup/)
+    // 无环时不误报
+    const h2 = build()
+    try {
+      seedTeamSlot(h2)
+      h2.slot.coord = {
+        waiting: { pm: 'arch' }, waitMeta: { pm: { to: 'arch', ts: 'T', since, msg: 'a' } }, relayTs: {},
+      }
+      const st2 = await call(h2, { action: 'status' })
+      assert.equal(st2.suspectedDeadlock, undefined)
+      assert.equal(st2.waitCycles, undefined)
+    } finally { h2.cleanup() }
+  } finally { h.cleanup() }
+})
+
+test('A-02 槽被跨进程合并回灌:coordinatorFor 重新 hydrate,且不覆盖本进程未 sync 的内存改动', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    const profile = h.rt.resolveProfile(ROOT, undefined).profile
+    // 本进程先建立并同步一条边(pm→arch)
+    const sent = await call(h, { to: 'arch', msg: 'A-02-1' }, h.execFor('role-pm'))
+    assert.equal(sent.status, 'ok')
+    assert.equal(h.slot.coord.waiting.pm, 'arch')
+
+    // 模拟另一个实例三向合并写回:槽里多了一条 arch→qa
+    h.slot.coord.waiting.arch = 'qa'
+    h.slot.coord.waitMeta.arch = { to: 'qa', ts: 'T', since: Date.now(), msg: 'merged' }
+    const c = h.api.coordinatorFor(ROOT, profile)
+    assert.equal(c.waiting.arch, 'qa', '外部合并写回的边必须在下一次 sync 前回灌')
+
+    // 本进程刚改、尚未 sync 的内存状态不能被回灌覆盖
+    c.waiting.qa = 'pm'
+    const c2 = h.api.coordinatorFor(ROOT, profile)
+    assert.equal(c2.waiting.qa, 'pm', '槽仍停在上次 sync 快照时,不得覆盖内存改动')
+
+    // 下一次 sync 必须带上合并结果,不能再用旧快照整份覆盖
+    h.api.syncSlot(h.slot, c2)
+    assert.equal(h.slot.coord.waiting.arch, 'qa', '合并结果不得被旧快照覆盖')
+    assert.equal(h.slot.coord.waiting.qa, 'pm')
+  } finally { h.cleanup() }
+})
+
+test('M-10 熔断阈值来自 profile.relay.limit(显式 0 生效),文案说明「节流不是惩罚」', async () => {
+  const h = build({ profile: makeProfile({ relay: { limit: 1, windowMs: 600000, autoDeliver: true, waitTimeoutMs: 900000, replyClosesWait: true } }) })
+  try {
+    seedTeamSlot(h)
+    await call(h, { to: 'arch', msg: 'M10-1' }, h.execFor('role-pm'))
+    await call(h, { action: 'release', from: 'pm' })
+    const res = await call(h, { to: 'arch', msg: 'M10-2' }, h.execFor('role-pm'))
+    assert.equal(res.status, 'limit')
+    assert.match(res.arbitrationHint, /节流/)
+    assert.match(res.arbitrationHint, /不是惩罚/)
+    assert.match(render(h, res), /节流/)
+    assert.equal(h.api.coordinatorFor(ROOT, h.rt.resolveProfile(ROOT, undefined).profile).limit, 1, '阈值必须取档案值')
+    const st = await call(h, { action: 'status', verbose: true })
+    assert.match(render(h, st), /熔断阈值[\s\S]*不是惩罚/, 'status 全量面板必须写明阈值来源与"节流不是惩罚"')
+  } finally { h.cleanup() }
+
+  // 显式 limit=0 是配置(不是空值):必须立即熔断,不能被 `|| 默认值` 吞掉
+  const h0 = build({ profile: makeProfile({ relay: { limit: 0, windowMs: 600000, autoDeliver: true, waitTimeoutMs: 900000, replyClosesWait: true } }) })
+  try {
+    seedTeamSlot(h0)
+    const res0 = await call(h0, { to: 'arch', msg: 'limit=0' }, h0.execFor('role-pm'))
+    assert.equal(res0.status, 'limit')
+    assert.equal(h0.api.coordinatorFor(ROOT, h0.rt.resolveProfile(ROOT, undefined).profile).limit, 0)
+  } finally { h0.cleanup() }
+})
+
+// ── WP-11 只读台账(B-28/T-06)与 B-22/B-24 收尾 ─────────────────────────────
+
+test('B-28 只读台账:只回行数+最近 5 行摘要,不回全文、不指示 write', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    for (let i = 0; i < 8; i += 1) {
+      h.slot.ledger.push({ seq: i + 1, ts: 'T', from: 'pm', to: 'arch', status: '✅ 已转发', note: '', summary: `第${i + 1}行` })
+    }
+    h.slot.ledgerSeq = 8
+    const res = await call(h, { action: 'ledger' }, h.execFor('role-qa'))
+    assert.equal(res.status, 'ok')
+    assert.equal(res.readonly, true)
+    assert.equal(res.documentText, undefined, '只读角色不得收到整份台账全文')
+    assert.equal(res.written, false)
+    assert.equal(res.preview.length, 5)
+    assert.deepEqual(res.preview.map((p) => p.seq), [8, 7, 6, 5, 4])
+    assert.doesNotMatch(String(res.note), /write 到/)
+    assert.ok(res.nextActions.some((n) => /主会话|协调者/.test(n)))
+    const text = render(h, res)
+    assert.match(text, /台账预览/)
+    assert.doesNotMatch(text, /documentText/)
+  } finally { h.cleanup() }
+})
+
+test('B-22 archive/deactivate 主动失效技能缓存', async () => {
+  const h = build()
+  try {
+    let n = 0
+    h.rt.invalidateSkills = () => { n += 1 }
+    seedTeamSlot(h)
+    await call(h, { action: 'archive' })
+    assert.equal(n, 1, 'archive 后技能目录缓存必须失效')
+  } finally { h.cleanup() }
+
+  const h2 = build()
+  try {
+    let m = 0
+    h2.rt.invalidateSkills = () => { m += 1 }
+    seedTeamSlot(h2)
+    await call(h2, { action: 'deactivate' })
+    assert.equal(m, 1, 'deactivate 后技能目录缓存必须失效')
+  } finally { h2.cleanup() }
+})
+
+test('B-24: relay status 带 profilesHealth 并在渲染面点名', async () => {
+  const h = build()
+  try {
+    seedTeamSlot(h)
+    h.rt.profileDiagnostics = () => ({
+      path: 'x', ok: false, error: 'profiles.json:Unexpected token } in JSON',
+      invalid: [{ id: 'bad', field: 'relay.limit', value: '-1', reason: '必须是非负有限数字(已忽略并回落默认)' }],
+      ids: ['standard'],
+    })
+    const st = await call(h, { action: 'status' })
+    assert.match(String(st.profilesHealth.error), /Unexpected token/)
+    const text = render(h, st)
+    assert.match(text, /profiles\.json 解析失败/)
+    assert.match(text, /relay\.limit=-1/)
+  } finally { h.cleanup() }
+})
+
+test('E-05: status.health 聚合 store/profiles/team 失败,render 出健康检查', async () => {
+  const board = {
+    enabled: () => true,
+    unavailableReason: () => '',
+    summary: () => ({ enabled: true, total: 0, pending: 0, inProgress: 0, completed: 0, ready: 0, tasks: [] }),
+    health: () => ({ enabled: true, lastError: 'TEAM_TASKS_UNAVAILABLE', listFailures: 2, lastErrorAt: 'T' }),
+  }
+  const h = build({ teamBoard: board })
+  try {
+    seedTeamSlot(h)
+    h.rt.profileDiagnostics = () => ({ ok: false, error: 'bad json', invalid: [{}], ids: ['standard'] })
+    const st = await call(h, { action: 'status' })
+    assert.equal(st.health.team.error, 'TEAM_TASKS_UNAVAILABLE')
+    assert.equal(st.health.profiles.ok, false)
+    assert.equal(st.health.store.ok, true)
+    const text = render(h, st)
+    assert.match(text, /健康检查/)
+    assert.match(text, /team:TEAM_TASKS_UNAVAILABLE/)
   } finally { h.cleanup() }
 })

@@ -5,15 +5,20 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import { createGate } from '../lib/gate.js'
 import { createStateTools, LIMITS, activeSuggestion } from '../lib/state-tools.js'
-import { normalizeSlot } from '../lib/store.js'
-import { sha256Hex } from '../lib/utils.js'
+import { normalizeSlot, createStore } from '../lib/store.js'
+import { sha256Hex, canonicalRoot } from '../lib/utils.js'
 
 const ACTIVE_REL = 'docs/workflow/.active'
 const STATE_REL = 'docs/workflow/流程状态.md'
 const REQ_REL = 'docs/workflow/项目经理.md'
+/** 假工作区根:工具内部会过 canonicalRoot,断言里也用同一个值,避免依赖当前盘符。 */
+const ROOT = canonicalRoot('/proj')
 
 /** 建一套最小 rt(只覆盖 state-tools 会碰的依赖面)。 */
 function makeRt(opts = {}) {
@@ -43,10 +48,12 @@ function makeRt(opts = {}) {
     state: { file: STATE_REL, ledger: 'docs/workflow/协作台账.md' },
     requirementFile: REQ_REL,
   }
+  const activeProjects = {}
+  for (const k of Object.keys(opts.activeProjects || {})) activeProjects[canonicalRoot(k)] = opts.activeProjects[k]
   const store = {
-    state: { projects: {}, activeProjects: Object.assign({}, opts.activeProjects || {}), presetSuppressed: {}, activeProfiles: {} },
+    state: { projects: {}, activeProjects, presetSuppressed: {}, activeProfiles: {} },
     health: { error: opts.storeError || '' },
-    slotOf(root) { store.state.projects[root] = slot; return slot },
+    slotOf(root) { store.state.projects[canonicalRoot(root)] = slot; return slot },
     pushLedger(s, row) {
       s.ledgerSeq = (s.ledgerSeq || 0) + 1
       s.ledger.push(Object.assign({ seq: s.ledgerSeq }, row))
@@ -141,7 +148,7 @@ test('requirementApproval:{} 视为无效参数,不登记', async () => {
   assert.equal(res.requirementApproval.ok, false)
   assert.equal(res.requirementApproval.reason, 'invalid_param')
   assert.equal(slot.requirement, null)
-  assert.equal(store.state.projects['/proj'], slot)
+  assert.equal(store.state.projects[ROOT], slot)
 })
 
 test('requirementApproval:正常登记带 docPath;空需求文档被拒', async () => {
@@ -192,8 +199,8 @@ test('status:progress 走 LIMITS 截断,gate 保留真实来源', async () => {
 
 test('status:记住的开工记忆 → gate=remembered;load 同样带 gateSource', async () => {
   const { rt, store, slot } = makeRt({})
-  store.state.activeProjects['/proj'] = { at: '2026-01-01 00:00:00', reason: 'kickoff' }
-  store.state.projects['/proj'] = slot
+  store.state.activeProjects[ROOT] = { at: '2026-01-01 00:00:00', reason: 'kickoff' }
+  store.state.projects[ROOT] = slot
   const tools = createStateTools({ rt })
   const st = await tools.statusTool.execute({ root: '/proj' }, {})
   assert.equal(st.gate, 'remembered')
@@ -250,7 +257,7 @@ test('save:自动激活要如实回报(autoActivated + reverseActivated)', async
   const tools = createStateTools({ rt })
   const res = await tools.saveTool.execute({ root: '/proj', role: 'pm', nextStep: 'x' }, {})
   assert.equal(res.autoActivated, true)
-  assert.deepEqual(store.state.activeProjects['/proj'] && store.state.activeProjects['/proj'].reason, 'workflow_state_save')
+  assert.deepEqual(store.state.activeProjects[ROOT] && store.state.activeProjects[ROOT].reason, 'workflow_state_save')
   assert.equal(res.reverseActivated, 'relay action=deactivate')
 })
 
@@ -331,7 +338,7 @@ test('M1: status 对账 —— 一致 match=true;被追加 match=false;文件缺
   assert.equal(pc.expected, save.documentSha256)
   assert.equal(pc.actual, save.documentSha256)
   assert.equal(pc.relPath, STATE_REL)
-  assert.equal(pc.at, rt.store.state.projects['/proj'].lastSaveDigest.at)
+  assert.equal(pc.at, rt.store.state.projects[ROOT].lastSaveDigest.at)
   assert.match(tools.renderState(st)[0].text, /落盘对账:✓/)
 
   // ② 文件被追加 → 漂移
@@ -384,7 +391,7 @@ test('M1: 跨重载(save → 新实例 normalizeSlot 重载槽)→ status 仍能
   const second = makeRt({
     files: Object.assign({}, first.files),
     slot: norm.slot,
-    activeProjects: { '/proj': { at: '2026-01-01 00:00:00', reason: 'kickoff' } },
+    activeProjects: { [ROOT]: { at: '2026-01-01 00:00:00', reason: 'kickoff' } },
   })
   const tools2 = createStateTools({ rt: second.rt })
   const st = await tools2.statusTool.execute({ root: '/proj' }, {})
@@ -588,4 +595,206 @@ test('B-30: use 成功文案写的是 active(不是 activate)', async () => {
   const res = await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
   assert.match(String(res.note), /active \+ stateName/)
   assert.doesNotMatch(String(res.note), /activate/)
+})
+
+// ── WP-10 档案/技能一致性(B-22 / B-24 / A-06) ──────────────────────────────
+
+test('B-24/A-06: status 回执带 profiles 健康,解析失败与非法字段可见', async () => {
+  const { rt } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  rt.profileDiagnostics = () => ({
+    path: '~/.dsh/dsh-dev-workflow/profiles.json',
+    ok: false,
+    error: 'profiles.json:Unexpected token } in JSON',
+    invalid: [{ id: 'bad', field: 'relay.limit', value: '-1', reason: '必须是非负有限数字(已忽略并回落默认)' }],
+    ids: ['standard'],
+  })
+  const tools = createStateTools({ rt })
+  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /profiles\.json 解析失败/)
+  assert.match(text, /relay\.limit=-1/)
+})
+
+test('B-22: use 写 .active 成功才让技能缓存失效', async () => {
+  const { rt } = makeRt({})
+  let n = 0
+  rt.invalidateSkills = () => { n += 1 }
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  await tools.useTool.execute({ root: '/proj', stateName: 'A' }, {})
+  assert.equal(n, 1)
+  rt.writeWorkspace = async () => ({ ok: false, code: 'EPERM', reason: 'denied' })
+  await tools.useTool.execute({ root: '/proj', stateName: 'B' }, {})
+  assert.equal(n, 1, '写失败没有改 .active,不应失效缓存')
+})
+
+test('B-22: save 切 stateName 写 .active 成功 → 技能缓存失效', async () => {
+  const { rt, files } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  let n = 0
+  rt.invalidateSkills = () => { n += 1 }
+  rt.writeWorkspace = async (root, rel, text) => { files[rel] = text; return { ok: true } }
+  const tools = createStateTools({ rt })
+  const res = await tools.saveTool.execute({ root: '/proj', stateName: 'A' }, {})
+  assert.equal(res.activeWritten, true)
+  assert.equal(n, 1)
+})
+
+// ── WP-09 stateName 唯一消毒 + E-03 静默回落点名 ─────────────────────────────
+
+test('E-03: save 传非法 stateName → 回执点名"已忽略",targetPath 是实际落点', async () => {
+  const { rt } = makeRt({})
+  const writes = []
+  rt.writeWorkspace = async (root, rel, text) => { writes.push({ root, rel }); return { ok: true } }
+  const tools = createStateTools({ rt })
+  const res = await tools.saveTool.execute({ root: '/proj', stateName: '../evil/x', role: 'pm' }, {})
+  assert.equal(res.stateNameRaw, '../evil/x')
+  assert.equal(res.stateNameIgnored, '../evil/x')
+  assert.equal(res.stateNameApplied, '')
+  assert.equal(res.stateNameSource, 'default')
+  assert.equal(res.stateNameChanged, true)
+  assert.equal(res.stateNameOk, false)
+  assert.equal(res.targetPath, STATE_REL, '回执必须给实际落点,不是调用方传的名字')
+  assert.equal(writes[0].rel, STATE_REL, '实际写盘路径必须等于 targetPath')
+  assert.match(String(res.note), /已忽略/)
+  const text = tools.renderState(res)[0].text
+  assert.match(text, /已忽略/)
+  assert.match(text, /状态文件:docs\/workflow\/流程状态\.md/)
+})
+
+test('E-03: save 传可替换的 stateName → 点名"已替换",targetPath=替换后的实际文件', async () => {
+  const { rt } = makeRt({})
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const res = await tools.saveTool.execute({ root: '/proj', stateName: 'a?b', role: 'pm' }, {})
+  assert.equal(res.stateNameRaw, 'a?b')
+  assert.equal(res.stateNameApplied, 'a-b')
+  assert.equal(res.stateNameChanged, true)
+  assert.equal(res.stateNameOk, false)
+  assert.equal(res.targetPath, 'docs/workflow/流程状态-a-b.md')
+  assert.match(String(res.note), /已替换为 "a-b"/)
+})
+
+test('E-03: .active 里的 stateName 非法 → status 回执点名且 targetPath=默认文件', async () => {
+  const { rt } = makeRt({
+    files: { [ACTIVE_REL]: 'active\nstateName=../bad\n', [STATE_REL]: baseStateDoc },
+  })
+  const tools = createStateTools({ rt })
+  const res = await tools.statusTool.execute({ root: '/proj' }, {})
+  assert.equal(res.status, 'active')
+  assert.equal(res.targetPath, STATE_REL)
+  assert.equal(res.stateNameRaw, '../bad')
+  assert.equal(res.stateNameApplied, '')
+  assert.equal(res.stateNameSource, 'default')
+  assert.equal(res.stateNameChanged, true)
+  assert.match(String(res.stateNameNote), /已忽略/)
+  assert.match(tools.renderState(res)[0].text, /\.active 的 stateName/)
+})
+
+test('E-03: load 的非法 stateName 参数 → 回执带 Raw/Applied/Changed,读的是实际文件', async () => {
+  const { rt } = makeRt({ files: { [STATE_REL]: baseStateDoc } })
+  const tools = createStateTools({ rt })
+  const res = await tools.loadTool.execute({ root: '/proj', stateName: 'x/y' }, {})
+  assert.equal(res.status, 'loaded')
+  assert.equal(res.targetPath, STATE_REL)
+  assert.equal(res.stateNameRaw, 'x/y')
+  assert.equal(res.stateNameIgnored, 'x/y')
+  assert.equal(res.stateNameChanged, true)
+  assert.equal(res.stateNameApplied, '')
+})
+
+test('WP-09: use 的 a..b 与 a.b 落在两个不同文件(不撞)', async () => {
+  const { rt } = makeRt({})
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const a = await tools.useTool.execute({ root: '/proj', stateName: 'a..b' }, {})
+  const b = await tools.useTool.execute({ root: '/proj', stateName: 'a.b' }, {})
+  assert.equal(a.targetPath, 'docs/workflow/流程状态-a..b.md')
+  assert.equal(b.targetPath, 'docs/workflow/流程状态-a.b.md')
+  assert.notEqual(a.targetPath, b.targetPath)
+  // save 复用同一落点
+  const s = await tools.saveTool.execute({ root: '/proj', stateName: 'a..b' }, {})
+  assert.equal(s.targetPath, 'docs/workflow/流程状态-a..b.md')
+  assert.equal(s.stateNameApplied, 'a..b')
+})
+
+test('WP-09: 旧 key 迁移后 status/load/save 落在同一份 canonical 文档', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-wp09-tools-'))
+  try {
+    const raw = JSON.stringify({
+      version: 1,
+      boot: 'OLD',
+      projects: {
+        'R:/Proj': {
+          project: 'R:/Proj', profile: 'standard', createdAt: '2020-01-01 00:00:00',
+          ledger: [{ ts: 'T', from: 'pm', to: 'be', status: 'ok', summary: 'old-row' }],
+        },
+        'r:/Proj': {
+          project: 'r:/Proj', profile: 'standard', createdAt: '2026-01-01 00:00:00',
+          ledger: [{ ts: 'T', from: 'pm', to: 'arch', status: 'ok', summary: 'new-row' }],
+        },
+      },
+      activeProjects: {
+        'R:/Proj': { at: '2020-01-01 00:00:00', reason: 'kickoff' },
+        'r:/Proj/': { at: '2026-01-01 00:00:00', reason: 'kickoff' },
+      },
+      activeProfiles: { 'R:/Proj': 'standard' },
+      presetSuppressed: {},
+      dedupe: {},
+    }, null, 1)
+    fs.writeFileSync(path.join(dir, 'state.json'), raw)
+    const store = createStore({ dir, bootId: 'T' })
+    const loaded = store.load()
+    assert.equal(loaded.migration, 'ok')
+
+    const files = {}
+    const readMaybe = (rel) => {
+      const key = String(rel).replace(/\\/g, '/')
+      if (!(key in files)) return { exists: false, text: null, size: 0, path: key }
+      return { exists: true, text: files[key], size: Buffer.byteLength(files[key], 'utf8'), path: key }
+    }
+    const profile = {
+      id: 'standard', coordinator: 'pm',
+      roles: [{ id: 'pm' }, { id: 'arch' }, { id: 'be' }],
+      state: { file: STATE_REL, ledger: 'docs/workflow/协作台账.md' },
+      requirementFile: REQ_REL,
+    }
+    const gate = createGate({ readMaybe, cwdOf: () => '', rootOfRoleAgent: () => '', workspaceRoot: () => '/proj' })
+    const writes = []
+    const rt = {
+      name: 'dsh-dev-workflow',
+      version: '0.0.7-test',
+      gate,
+      store,
+      readMaybe,
+      resolveProfile: () => ({ profile, unknown: '' }),
+      reqMode: () => ({ mode: 'enforce', raw: '', known: true }),
+      save: () => true,
+      bumpStat: () => {},
+      activity: {},
+      roles: { roleSlotOfAgent: () => null },
+      parentOf: () => null,
+      askUserEvidence: () => ({ seen: false, match: '' }),
+      presetAutoPayload: () => ({ view: '' }),
+      skills: { roleSkillsView: () => ({ text: '' }), apiSkillView: () => ({ text: '' }) },
+      versionState: () => ({ loaded: '0.0.7-test', disk: '0.0.7-test', mismatch: false, unverifiable: false }),
+      writeWorkspace: async (root, rel, text) => { writes.push({ root, rel }); files[rel] = text; return { ok: true } },
+    }
+    const tools = createStateTools({ rt })
+    const status = await tools.statusTool.execute({ root: 'r:/Proj/' }, {})
+    const load = await tools.loadTool.execute({ root: 'R:\\Proj' }, {})
+    const save = await tools.saveTool.execute({ root: 'R:/Proj' }, {})
+    assert.equal(status.gate, 'remembered')
+    assert.equal(status.targetPath, STATE_REL)
+    assert.equal(load.targetPath, STATE_REL)
+    assert.equal(save.targetPath, STATE_REL)
+    assert.equal(save.written, true)
+    // 迁移后只有一个 canonical 槽;最新 at 的槽(2026)胜出
+    assert.deepEqual(Object.keys(store.state.projects), ['r:/Proj'])
+    assert.equal(store.state.projects['r:/Proj'].ledger[0].summary, 'new-row')
+    assert.equal(store.state.projects['R:/Proj'], undefined)
+    // status/load/save 用的是同一个根
+    assert.equal(save.root, canonicalRoot('R:/Proj'))
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
 })

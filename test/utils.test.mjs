@@ -10,6 +10,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import path from 'node:path'
 
 import {
   boolTrue,
@@ -21,6 +22,8 @@ import {
   pruneUndefined,
   withStateName,
   safeStateName,
+  sanitizeStateName,
+  canonicalRoot,
   verifyConfirmers,
   buildDocument,
   defaultHeader,
@@ -35,9 +38,10 @@ import {
   extractRelayMarks,
   extractRelayMarksAll,
   sha256HexBytes,
+  findWaitCycles,
   RelayCoordinator,
 } from '../lib/utils.js'
-import { DEFAULT_STATE_REL, MAIN_SESSION_ROLE } from '../lib/constants.js'
+import { DEFAULT_STATE_REL, MAIN_SESSION_ROLE, RELAY_LIMIT, RELAY_WINDOW_MS } from '../lib/constants.js'
 
 // ── gateDecision:off 词表必须与 gate.js 的 OFF_WORDS 对齐 ────────────────────
 
@@ -78,33 +82,105 @@ test('normalizeDocText: 只剥开头 BOM、只把 CRLF 换成 LF', () => {
   assert.equal(hashText(normalizeDocText('需求\r\n确认')), hashText(normalizeDocText('\uFEFF需求\n确认')))
 })
 
-// ── safeStateName / withStateName:拒绝路径穿越 ──────────────────────────────
+// ── canonicalRoot:项目根唯一归一(WP-09 / B-19)────────────────────────────────
 
-test('safeStateName:拒绝分隔符 / .. / 绝对路径 / 控制字符,合法输入原样返回', () => {
+test('canonicalRoot:path.resolve + 盘符小写 + / + 去尾斜杠;等价写法同值', () => {
+  assert.equal(canonicalRoot(''), '')
+  assert.equal(canonicalRoot('   '), '')
+  assert.equal(canonicalRoot(undefined), '')
+  assert.equal(canonicalRoot(null), '')
+  // 尾斜杠 / 反斜杠 / 盘符大小写 → 同一个 key
+  const a = canonicalRoot('C:\\Proj\\')
+  const b = canonicalRoot('c:/Proj')
+  assert.equal(a, b)
+  assert.equal(a, 'c:/Proj')
+  assert.equal(canonicalRoot('F:/x/'), canonicalRoot('f:\\x'))
+  // 相对写法按 cwd 解析,`.`/`..` 被 path.resolve 归一
+  assert.equal(canonicalRoot('.'), canonicalRoot(process.cwd()))
+  assert.equal(canonicalRoot('sub/..'), canonicalRoot('.'))
+  // 文件系统根:保留一个尾斜杠(Windows 下 `/` 解析成当前盘根,如 f:/)
+  assert.equal(canonicalRoot('/'), canonicalRoot(path.parse(process.cwd()).root))
+  assert.match(canonicalRoot('/'), /^[A-Za-z]:\/$|^\/$/)
+  assert.match(canonicalRoot('C:\\'), /^c:\/$/)
+})
+
+// ── safeStateName / sanitizeStateName:唯一消毒器 ─────────────────────────────
+
+test('sanitizeStateName:返回 {name,changed,ok,raw};非法字符替换、路径语义硬拒绝', () => {
+  const clean = sanitizeStateName('登录重构')
+  assert.deepEqual(clean, { name: '登录重构', changed: false, ok: true, raw: '登录重构', reason: '' })
+
+  // 首尾空白是 benign 归一(不算"改过名")
+  assert.deepEqual(sanitizeStateName(' 登录重构 '), { name: '登录重构', changed: false, ok: true, raw: ' 登录重构 ', reason: '' })
+
+  // 非法文件名字符被替换:changed=true / ok=false,名字仍可用
+  const replaced = sanitizeStateName('a?b')
+  assert.equal(replaced.name, 'a-b')
+  assert.equal(replaced.changed, true)
+  assert.equal(replaced.ok, false)
+  assert.equal(replaced.reason, 'chars')
+
+  // 控制字符 / 换行:替换,不再整串拒绝(旧实现会返回空)
+  for (const bad of ['a\u0000b', 'a\nb', 'a\tb', 'a\u001Fb', 'a\u007Fb', 'a\u2028b']) {
+    const out = sanitizeStateName(bad)
+    assert.equal(out.name, 'a-b', JSON.stringify(bad))
+    assert.equal(out.changed, true)
+    assert.equal(out.ok, false)
+  }
+
+  // 路径语义:硬拒绝(name='' → 调用方回落默认文件,不产生路径穿越)
+  for (const evil of ['x/../../../secret', 'x\\..\\secret', '/etc/passwd', '\\\\server\\share', 'C:\\Windows', 'C:tmp', '..', '...', '.hidden', 'trail.']) {
+    const out = sanitizeStateName(evil)
+    assert.equal(out.name, '', `非法值应被拒绝:${JSON.stringify(evil)}`)
+    assert.equal(out.ok, false, JSON.stringify(evil))
+    assert.equal(out.changed, true, JSON.stringify(evil))
+  }
+
+  // 占位写法与"没传"等价,但显式占位要标 changed/ok=false(回执能点名)
+  for (const blank of ['-', '--', '(空)', '无', 'none', 'NONE']) {
+    const out = sanitizeStateName(blank)
+    assert.equal(out.name, '', JSON.stringify(blank))
+    assert.equal(out.changed, true, JSON.stringify(blank))
+    assert.equal(out.ok, false, JSON.stringify(blank))
+    assert.equal(out.reason, 'placeholder')
+  }
+  assert.deepEqual(sanitizeStateName('   '), { name: '', changed: false, ok: true, raw: '   ', reason: 'blank' })
+
+  // 长度上限按 code point 截断,不劈 emoji
+  const long = sanitizeStateName('需'.repeat(80))
+  assert.equal([...long.name].length, 60)
+  assert.equal(long.changed, true)
+  assert.equal(long.reason, 'length')
+  const emoji = sanitizeStateName(`${'😀'.repeat(70)}`)
+  assert.equal([...emoji.name].length, 60)
+  assert.equal(emoji.name.includes('\uFFFD'), false)
+})
+
+test('safeStateName:a..b 与 a.b 不得折叠成同一个文件名(B-20)', () => {
+  assert.equal(safeStateName('a..b'), 'a..b')
+  assert.equal(safeStateName('a.b'), 'a.b')
+  assert.notEqual(safeStateName('a..b'), safeStateName('a.b'))
+  // 路径语义仍按旧口径返回空串(验收测试依赖)
+  assert.equal(safeStateName('x/../../../secret'), '')
+  assert.equal(safeStateName('a\\b'), '')
+  assert.equal(safeStateName('C:\\Windows'), '')
   assert.equal(safeStateName('登录重构'), '登录重构')
   assert.equal(safeStateName(' 登录重构 '), '登录重构')
-  assert.equal(safeStateName('v1-beta_2'), 'v1-beta_2')
   assert.equal(safeStateName(''), '')
-  assert.equal(safeStateName('   '), '')
   assert.equal(safeStateName(undefined), '')
   assert.equal(safeStateName(null), '')
-  for (const bad of [
-    'x/../y', '..', 'a..b', 'dir/name', 'dir\\name',
-    '/etc/passwd', '\\\\server\\share', 'C:\\tmp', 'C:tmp',
-    'a\u0000b', 'a\nb', 'a\tb', 'a\u001Fb', 'a\u007Fb', 'a\u2028b',
-  ]) {
-    assert.equal(safeStateName(bad), '', `非法值应返回空:${JSON.stringify(bad)}`)
-  }
-  // 与 state-tools 旧口径一致:保留前 60 个码点
   assert.equal(safeStateName('需'.repeat(80)).length, 60)
 })
 
-test('withStateName:合法名拼接、非法名回落基名(P2-8)', () => {
+test('withStateName:合法名拼接、路径语义回落基名;a..b/a.b 不撞(P2-8 + B-20)', () => {
   assert.equal(withStateName('docs/workflow/流程状态.md', '登录'), 'docs/workflow/流程状态-登录.md')
   assert.equal(withStateName('docs/workflow/state.md', '登录'), 'docs/workflow/state-登录.md')
   assert.equal(withStateName('docs/workflow/state', '登录'), 'docs/workflow/state-登录')
-  // 非法输入不得拼出路径穿越,必须回落默认文件名
-  for (const bad of ['x/../../../secret', '..', 'C:\\tmp\\x', 'a\nb', '']) {
+  assert.equal(withStateName(DEFAULT_STATE_REL, 'a..b'), 'docs/workflow/流程状态-a..b.md')
+  assert.equal(withStateName(DEFAULT_STATE_REL, 'a.b'), 'docs/workflow/流程状态-a.b.md')
+  assert.notEqual(withStateName(DEFAULT_STATE_REL, 'a..b'), withStateName(DEFAULT_STATE_REL, 'a.b'))
+  // 路径语义输入不得拼出路径穿越,必须回落默认文件名
+  for (const bad of ['x/../../../secret', '..', 'C:\\tmp\\x', '', '.hidden']) {
     assert.equal(withStateName(DEFAULT_STATE_REL, bad), DEFAULT_STATE_REL)
   }
   assert.equal(withStateName(DEFAULT_STATE_REL, null), DEFAULT_STATE_REL)
@@ -438,6 +514,81 @@ test('RelayCoordinator.preview:busy/limit/deadlock 判定与明细(F-06)', () =>
   assert.deepEqual(tiny.waiting, {}, 'limit 预览不得建等待边')
 })
 
+// ── B-17:旧等待边水合 / A-01:等待环扫描 / B-18:投递种类 ───────────────────
+
+test('B-17 hydrate:缺 since / since<=0 的旧等待边补 now 并标 legacy,正常 since 不动', () => {
+  const before = Date.now()
+  const c = new RelayCoordinator(5, 60000)
+  c.hydrate({
+    waiting: { pm: 'arch', arch: 'qa', qa: 'be', be: 'lead' },
+    waitMeta: {
+      pm: { to: 'arch', ts: '2026-01-01 00:00:00', msg: 'missing since' },
+      arch: { to: 'qa', since: 0, msg: 'zero' },
+      qa: { to: 'be', since: -5, msg: 'negative' },
+      // be 没有 waitMeta(旧快照缺整条) → 也要补
+    },
+    relayTs: {},
+  })
+  for (const role of ['pm', 'arch', 'qa', 'be']) {
+    assert.ok(Number(c.waitMeta[role].since) > 0, `@${role} 的 since 必须补成正数`)
+    assert.ok(c.waitMeta[role].since >= before, `@${role} 的 since 应补成 now 附近`)
+    assert.equal(c.waitMeta[role].legacy, true, `@${role} 必须标 legacy`)
+  }
+  assert.equal(c.waitMeta.be.to, 'lead', '缺 waitMeta 的边按 waiting 回填 to')
+
+  // 正常 since 原样保留,不打 legacy
+  const c2 = new RelayCoordinator(5, 60000)
+  c2.hydrate({ waiting: { pm: 'arch' }, waitMeta: { pm: { to: 'arch', since: 123456789 } } })
+  assert.equal(c2.waitMeta.pm.since, 123456789)
+  assert.equal(c2.waitMeta.pm.legacy, undefined)
+  // 水合不改入参快照
+  const snap = { waiting: { pm: 'arch' }, waitMeta: { pm: { to: 'arch' } } }
+  new RelayCoordinator(5, 60000).hydrate(snap)
+  assert.equal(snap.waitMeta.pm.since, undefined, 'hydrate 不得改写入参对象')
+})
+
+test('A-01/M-07 findWaitCycles:只读全图扫描,识别多环/自环,不把主会话终点当环', () => {
+  const waiting = {
+    pm: 'arch', arch: 'qa', qa: 'pm', // 三元环,规范化后从 @arch 开头
+    be: 'fe', fe: 'be', // 二元环
+    solo: 'solo', // 自环
+    x: 'lead', // 指向主会话:终点,不是环
+  }
+  const before = JSON.stringify(waiting)
+  const cycles = findWaitCycles(waiting)
+  assert.equal(JSON.stringify(waiting), before, '扫描不得修改等待图')
+  const text = cycles.map((cyc) => cyc.join('→')).sort()
+  assert.deepEqual(text, ['arch→qa→pm', 'be→fe', 'solo'].sort())
+  // 同一个环只有一种写法(轮转到字典序最小角色)
+  assert.deepEqual(cycles.find((cyc) => cyc.indexOf('pm') !== -1), ['arch', 'qa', 'pm'])
+  assert.deepEqual(findWaitCycles({ pm: 'arch', arch: 'lead' }), [], '无环')
+  assert.deepEqual(findWaitCycles({}), [])
+  assert.deepEqual(findWaitCycles(null), [])
+})
+
+test('B-18 tryRelay:deliver 带 kind,死锁拆环通知不是 forward 正文', () => {
+  // 正常转发:kind=forward
+  const a = new RelayCoordinator(5, 60000)
+  const normal = []
+  a.tryRelay('pm', 'arch', 'hi', 'demo', (target, text, kind) => { normal.push({ target, kind }); return true }, { bucket: 'demo', coordinator: 'pm', roles: ['pm', 'arch'] })
+  assert.deepEqual(normal, [{ target: 'arch', kind: 'forward' }])
+
+  // 死锁:预置 pm→arch、arch→qa,qa→pm 成环
+  const b = new RelayCoordinator(5, 60000)
+  b.waiting = { pm: 'arch', arch: 'qa' }
+  b.waitMeta = {
+    pm: { to: 'arch', since: Date.now(), msg: 'a' },
+    arch: { to: 'qa', since: Date.now(), msg: 'b' },
+  }
+  const calls = []
+  const res = b.tryRelay('qa', 'pm', '正文', 'demo', (target, text, kind) => { calls.push({ target, kind }); return true }, { bucket: 'demo', coordinator: 'pm', roles: ['pm', 'arch', 'qa'] })
+  assert.equal(res.status, 'deadlock')
+  assert.equal(calls.some((x) => x.kind === 'forward'), false, '死锁熔断时正文不投递,不得有 forward')
+  assert.ok(calls.some((x) => x.target === 'pm' && x.kind === 'notice'), '拆环通知到 @pm 必须是 notice')
+  assert.ok(calls.some((x) => x.kind === 'escalate'), '升级必须是 escalate')
+  assert.ok(calls.every((x) => ['notice', 'escalate'].indexOf(x.kind) !== -1))
+})
+
 // ── 其他基础工具(回归护栏) ─────────────────────────────────────────────────
 
 test('基础工具:boolTrue / sliceByBytes / makeTS 形状', () => {
@@ -500,16 +651,16 @@ test('normalizeProfile / RelayCoordinator:显式 0 生效(null/脏值才回落�
   assert.equal(p.relay.waitTimeoutMs, 0)
 
   const d = normalizeProfile('x', { relay: { limit: null, windowMs: 'abc' } }, {})
-  assert.equal(d.relay.limit, 5)
-  assert.equal(d.relay.windowMs, 600000)
+  assert.equal(d.relay.limit, RELAY_LIMIT, '缺省阈值必须取常量 RELAY_LIMIT(0.0.7 起为 8)')
+  assert.equal(d.relay.windowMs, RELAY_WINDOW_MS)
 
   const c = new RelayCoordinator(0, 0)
   assert.equal(c.limit, 0)
   assert.equal(c.windowMs, 0)
   assert.equal(c.preview('pm', 'be', 'm', 'demo', {}).status, 'limit', 'limit=0 应立刻熔断')
   const dc = new RelayCoordinator()
-  assert.equal(dc.limit, 5)
-  assert.equal(dc.windowMs, 600000)
+  assert.equal(dc.limit, RELAY_LIMIT)
+  assert.equal(dc.windowMs, RELAY_WINDOW_MS)
 })
 
 test('requirementStateText:doc_unreadable 有独立文案(不再显示"未登记")', () => {

@@ -28,6 +28,8 @@ import {
   probeHostContract,
   readMaybeFile,
   validateConfig,
+  sanitizeUserProfiles,
+  shouldPersistSpawnProfile,
   AGENT_PRESET_PROJECTION_KEY,
 } from '../lib/feature.js'
 import { VERSION } from '../lib/constants.js'
@@ -304,8 +306,7 @@ test('apply: rc.3 冒烟 —— 注册 7 个工具、5 个事件监听、ready �
   assert.match(ready, /通道=/)
 })
 
-test('apply: 宿主契约不完整时 ready 日志/告警里点名(不抛错)', () => {
-  const { ctx, logs } = fakeApplyCtx()
+test('apply: 宿主契约不完整时 ready 日志/告警里点名(不抛错)', () => {  const { ctx, logs } = fakeApplyCtx()
   delete ctx.get('subagents').startActivation
   apply(ctx, { stateStore: 'memory' })
   const all = [...logs.info, ...logs.warn].join('\n')
@@ -341,4 +342,32 @@ test('libDigestFor:lib 内容变化会改指纹;读不到返回空串', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// ── WP-10 档案一致性(B-21/B-24/B-25/D-3) ───────────────────────────────────
+
+test('sanitizeUserProfiles:剔除保留键/非法档案,数值字段非负校验并点名', () => {
+  const { entries, invalid } = sanitizeUserProfiles({
+    readonlyUnsafeAllow: ['write'],
+    bad: 42,
+    neg: { relay: { limit: -1, windowMs: 'abc', waitTimeoutMs: 5 } },
+    zero: { relay: { limit: 0 } },
+    noRelay: { label: 'ok' },
+  })
+  assert.equal(Object.hasOwn(entries, 'readonlyUnsafeAllow'), false, '保留键不得当成档案 id')
+  assert.equal(Object.hasOwn(entries, 'bad'), false, '非对象档案被忽略')
+  assert.deepEqual(entries.neg.relay, { waitTimeoutMs: 5 }, '非法数值字段被剔除(回落默认)')
+  assert.deepEqual(entries.zero.relay, { limit: 0 }, 'limit=0 是显式值,必须保留')
+  assert.equal(Object.hasOwn(entries, 'noRelay'), true)
+  assert.ok(invalid.some((x) => x.id === 'bad' && x.field === '(entry)'))
+  assert.ok(invalid.some((x) => x.id === 'neg' && x.field === 'relay.limit'))
+  assert.ok(invalid.some((x) => x.id === 'neg' && x.field === 'relay.windowMs'))
+})
+
+test('shouldPersistSpawnProfile:profile= 默认单次;setProfile=true 才落盘', () => {
+  assert.equal(shouldPersistSpawnProfile({ profile: 'review' }, { id: 'review' }), false)
+  assert.equal(shouldPersistSpawnProfile({ profile: 'review', setProfile: true }, { id: 'review' }), true)
+  assert.equal(shouldPersistSpawnProfile({ profile: 'review', setProfile: false }, { id: 'review' }), false)
+  assert.equal(shouldPersistSpawnProfile({ profile: 'other', setProfile: true }, { id: 'review' }), false)
+  assert.equal(shouldPersistSpawnProfile({ setProfile: true }, { id: 'review' }), false)
 })

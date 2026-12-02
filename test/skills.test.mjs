@@ -41,8 +41,9 @@ function makeHarness(cfg = {}, options = {}) {
     // 只有需要临时技能根的用例才传;undefined 时走随包 `skills/`,与其余用例一致。
     skillsRoot: options.skillsRoot,
     isActiveRoot: (root) => state.active && root === 'P',
-    skillRootForCwd: (cwd) => (cwd === 'P' ? { root: 'P', via: 'own' } : { root: '', via: 'none' }),
+    skillRootForCwd: options.skillRootForCwd || ((cwd) => (cwd === 'P' ? { root: 'P', via: 'own' } : { root: '', via: 'none' })),
     profileForRoot: () => state.profile,
+    defaultProfile: () => state.defaultProfile || state.profile,
   })
   assert.equal(skills.register(), true)
   return {
@@ -77,6 +78,25 @@ test('状态行份数同口径:active standard 报 24/24,hidden 不低于 0', as
   const lean = h.skills.roleSkillsView('P')
   assert.match(lean.text, /角色技能:21\/21 个已注册/)
   assert.equal(lean.hidden, 3)
+})
+
+test('A-07: roleSkills=always 时未激活/未知 cwd 也按默认档案列角色技能,状态面一致', async () => {  const h = makeHarness({ roleSkills: 'always' })
+  h.state.active = false
+  h.state.profile = LEAN3
+  h.state.defaultProfile = STANDARD
+  // cwd 反查不到项目根:仍按默认档案(standard 21 份角色技能)可见
+  const { names } = h.skills.expectedNamesForCwd('X')
+  assert.equal(names.length, 21, `always 下应有 21 份角色技能,实际 ${names.length}`)
+  const view = h.skills.roleSkillsView('X')
+  assert.match(view.text, /always/)
+  assert.equal(view.count, 21, '状态面份数必须与目录一致')
+  assert.doesNotMatch(view.text, /隐藏/)
+
+  // 默认 active 档:未激活仍隐藏(行为不变)
+  const normal = makeHarness()
+  normal.state.active = false
+  assert.match(normal.skills.roleSkillsView('P').text, /隐藏/)
+  assert.equal(normal.skills.expectedNamesForCwd('P').names.length, 0)
 })
 
 test('apiSkillView 未激活时如实报「已注册但隐藏」,旧调用无参保持兼容', () => {
@@ -219,4 +239,18 @@ test('get() 与 list() 同源:未激活时旧引用加载不到', async () => {
   assert.ok(await h.get('ponytail'))
   h.state.active = false
   assert.equal(await h.get('ponytail'), undefined)
+})
+
+test('A-08: cwd 对应多个活跃项目(ambiguous)→ 技能隐藏并给 cd/root= 出路', async () => {
+  const h = makeHarness({}, {
+    skillRootForCwd: () => ({ root: 'P', via: 'other-project', ambiguous: true }),
+  })
+  const view = h.skills.visibilityForCwd('P')
+  assert.equal(view.ambiguous, true)
+  assert.equal(view.root, '', 'ambiguous 不得静默取最新一条项目')
+  assert.equal((await h.list('P')).length, 0)
+  const text = h.skills.roleSkillsView('P').text
+  assert.match(text, /多个活跃项目/)
+  assert.match(text, /cd 到具体项目根|root=/)
+  assert.match(h.skills.roleSkillsView('P').text, /ambiguous|同时对应/)
 })

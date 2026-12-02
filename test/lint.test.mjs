@@ -601,3 +601,18 @@ test('api_contract lint:S9 findings 默认内联 40 条(单一常量来源)+ ful
 test('扫描目录常量包含默认候选根与常见 spec 目录', () => {
   for (const d of ['.', 'api', 'docs/api', 'specs']) assert.ok(API_SCAN_DIRS.includes(d))
 })
+
+test('E-06: lint 首行带 verdict(通过/不通过可区分),status 与结论分离', async (t) => {
+  const root = tmpRoot(t)
+  const { rt } = fakeApiRt(root)
+  const api = createApiTool({ rt })
+  const none = await api.tool.execute({ action: 'lint' })
+  assert.equal(none.status, 'ok', '调用本身成功')
+  assert.equal(none.ok, false, 'no_specs 不算通过')
+  assert.match(api.renderApi(none)[0].text, /verdict=no_specs\(\*\*不通过\*\*\)/)
+
+  fs.writeFileSync(path.join(root, 'ok.yaml'), openapiOk('OK'))
+  const pass = await api.tool.execute({ action: 'lint' })
+  assert.equal(pass.ok, true)
+  assert.match(api.renderApi(pass)[0].text, /verdict=pass\(通过\)/)
+})

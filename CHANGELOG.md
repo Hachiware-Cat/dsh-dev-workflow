@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.0.7 (2026-12-02) — 协作语义:身份 / 回复闭合 / 等待图 / 根归一 / 档案缓存 / 只读台账
+
+> 对应修复路线 WP-07~WP-11(0.0.7 协作语义批)。**这一版把"会错投/会悬挂/会分裂"的协作语义修对**;流程默认值的变化单列在文末"提前落地"。
+
+### 破坏性变更(行为收紧)
+
+- **主会话身份(B-07/M-02)**:主会话 `send` 省略 `from` 时**一律记 `(主会话)`**,不再按目标猜成协调者。要代某角色记账必须显式 `from=<角色>`,且**不建立被代角色的等待边**(回执 `delegatedByMain/delegatedNote`);`from===to` 仍 `self_send`。
+- **回复闭合(B-04/M-01)**:回覆正在等它的角色时,**不再要求回覆者自己没在等别人**;投递成功才闭合,回覆者自己的等待边原样保留。超时释放后的迟到回覆按 `reply` 处理(`replyExpired:true`),不再把回覆变成新等待。台账状态改为 `✅ 回覆` / `⚠️ 回覆失败`。
+- **`profile=` 默认单次不落盘(D-3/B-21/B-25)**:`relay_spawn profile=` 只影响本次派活,项目档案不变(回执 `profileApplied:"single"`);要固定传 `setProfile=true`(`profilePersisted:<id>`)。
+
+### 修复
+
+- **B-15 干跑零副作用**:`noDeliver`/`autoDeliver=false` 不再释放超时等待、不写台账、不 sync/落盘。
+- **B-16 仲裁截断可审计**:`pushArbitration` 记 `originalBytes/truncated`;peek/drain 与渲染明确"原文已截断,共 N 字节",不再拿截断长度冒充全文。
+- **B-17 旧等待边**:hydrate 对缺 `since`/`since<=0` 的边补 `since=now` 并标 `legacy`;cleanup 对 `since<=0` fail-safe 释放。
+- **B-18 投递种类**:投递带 `kind=forward|notice|escalate`;`main`/`mainDelivered`/统计/去重回滚只认正文 forward,死锁拆环通知不再被当成 `delivery.ok`。
+- **B-19 根归一**:`canonicalRoot`(resolve + 盘符小写 + `/` + 去尾斜杠)贯穿 gate/store/relay/roles;`state.json` 加载时迁移旧键(先备份 `state.json.bak-<ts>`,冲突保留最新/内容多者,写 `migrations/schemaVersion=2/migratedAt`;幂等,失败不写盘)。
+- **B-20 stateName 归一**:`sanitizeStateName` 成为唯一实现(`{name,changed,ok,raw}`),`.active` 与工具参数同源;回执显示**实际** `targetPath` 并点名"已替换/已忽略";`a..b` 与 `a.b` 不再撞文件。
+- **B-22 技能缓存**:`use`/`save 切 stateName`/`deactivate`/`archive` 后主动 `invalidateSkills`;`profiles.json` 每次调用重读,解析失败保留上次成功的表并点名;数值字段(limit/windowMs/waitTimeoutMs)非负校验并逐条告警。
+- **B-28 只读台账**:只读角色 `ledger` 只回行数 + 最近 5 行摘要(`preview`),**不回全文**、不指示 write;落盘交主会话/协调者。
+- **B-27 存储健壮性**:`renameSync` 对 EPERM/EBUSY 重试 3 次(指数退避);锁释放先校验 nonce;`.stale-*/.release-*` 开机 + 运行期周期清理(`health.sweptLockTemps`)。
+- **A-01/M-07/A-02/M-10**:`status` 只读全图扫描等待环(`waitCycles/suspectedDeadlock`,不自动释放);协调器按"上次 sync 快照"比对槽,跨进程合并后重新 hydrate;熔断阈值默认 **8 次/10 分钟**(review **12**,可配),文案明确"节流不是惩罚"。
+- **A-03 投递抛错**:`deliver` 抛错不再冒异常;失败释放等待、回滚去重与**熔断窗口戳**。
+- **WP-13(提前)**:QA 人设为**静态审查**——不能执行测试/命令,测试证据由 @be 提供(命令+时刻+原始输出),删除"独立跑测试/通过率/独立复算"承诺。
+
+### 提前落地的 D-1/D-6(原计划 0.1.0-alpha)
+
+- **D-6**:`kickoff` 默认**只派协调者**;要一次派齐显式 `roles=["all"]`(回执 `rolesDefaulted:true`)。
+- **D-1**:主会话派未确认生产角色默认 `bypass_required`;显式 `bypass=true` 才放行(回执/台账红字)。
+- 说明:这两项与 WP-07/权限层同文件、共享同一批回归,单批发布更易测;0.1.0-alpha 只再补独立 `approve` 与 phase。
+
+### 测试
+
+- 新增/更新:`relay`(B-04 三角色、B-07 主会话身份/代记账、A-03 抛错、B-15~B-18、A-01/A-02/M-10、B-28、D-6)、`utils`(canonicalRoot/stateName/等待图/hydrate/kind)、`store`(根迁移幂等/备份/失败不写、rename 重试、仲裁截断)、`state-tools`(E-03 点名、a..b 不撞、旧 key 迁移)、`feature`(档案消毒/单次 profile)、`skills`(ambiguous/always)、`team`(健康)、`lint`(verdict 分离)、`spawn`(D-1、setProfile、归档、任务标签)、`acceptance`/`merge-delete`(假根改 canonical)。
+- 全量 **374 项测试通过**(0 fail / 0 skip);`check-host-contract` 待发布前复跑。
+
 ## 0.0.6 (2026-12-02) — 止血:数据安全 / 只读 fail-closed / 归档 / 检查器
 
 > 对应修复路线 WP-00~WP-06(0.0.6 止血批)。**这一版只修"会丢数据/会被绕过/会误导人",不改流程默认值。**

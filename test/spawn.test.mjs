@@ -326,7 +326,12 @@ test('spawn:restrict 继续逐名收走已知写/派生工具(扩展新宿主工
 
 test('需求门:主会话放行留痕(bypassed),非主会话 deferred', async () => {
   const h = makeEnv({ requirement: { state: 'requirement_pending', locked: true, doc: { chars: 1 }, approval: null, digestWas: '', digestNow: '' } })
-  const byMain = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
+  // D-1:主会话默认不再放行,必须先显式 bypass=true
+  const denied = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
+  assert.equal(denied.status, 'bypass_required')
+  assert.match(String(denied.note), /bypass=true/)
+  assert.equal(h.calls.startActivation.length, 0)
+  const byMain = await h.api.spawnRole({ a: { role: 'be', prompt: 'x', bypass: true }, exec: h.exec })
   assert.equal(byMain.status, 'spawned')
   assert.equal(byMain.bypassed, true)
   assert.ok(h.calls.ledgers.some((r) => /未确认即派活/.test(r.status)))
@@ -452,5 +457,25 @@ test('B-10:任务板建任务带项目标签(project=root)', async () => {
   const res = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
   assert.equal(res.status, 'spawned')
   assert.equal(h.calls.createTask.length, 1)
-  assert.equal(h.calls.createTask[0].project, ROOT)
+  assert.equal(h.calls.createTask[0].project, 'f:/fake/project', '任务标签写归一后的根')
+})
+
+test('B-21/B-25:profile= 默认单次不落盘;setProfile=true 才交给 afterSpawn 落盘', async () => {
+  const seen = []
+  const h = makeEnv({
+    rtOver: { afterSpawn: (slot, profile, root, a) => { seen.push({ profileId: profile.id, a }) } },
+  })
+  const single = await h.api.spawnRole({ a: { role: 'be', prompt: 'x', profile: 'standard' }, exec: h.exec })
+  assert.equal(single.status, 'spawned')
+  assert.equal(single.profilePersisted, false)
+  assert.equal(single.profileApplied, 'single')
+  assert.match(String(single.note), /仅本次派活生效/)
+  assert.equal(seen[0].a.setProfile, undefined)
+
+  const persisted = await h.api.spawnRole({
+    a: { role: 'arch', prompt: 'y', profile: 'standard', setProfile: true }, exec: h.exec,
+  })
+  assert.equal(persisted.profilePersisted, 'standard')
+  assert.equal(persisted.profileApplied, undefined)
+  assert.match(String(persisted.note), /项目档案已切到/)
 })

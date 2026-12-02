@@ -21,7 +21,7 @@ import { createRoles } from '../lib/roles.js'
 import { RelayCoordinator } from '../lib/utils.js'
 import { SWEEP_EMPTY_TTL_MS } from '../lib/constants.js'
 
-const ROOT = 'R:/demo-project'
+const ROOT = 'r:/demo-project'
 const STATE_REL = 'docs/workflow/流程状态.md'
 const REQ_REL = 'docs/workflow/项目经理.md'
 
@@ -238,17 +238,17 @@ test('反向防回归:两侧都新增台账行/角色绑定时不丢', () => {
 test('死槽/空槽回收 → save → reload:被回收的槽不复活,归档仍在', () => {
   const env = makeEnv()
   const { store } = env
-  store.state.projects['R:/empty'] = Object.assign(newSlot(), {
-    project: 'R:/empty', profile: 'standard',
+  store.state.projects['r:/empty'] = Object.assign(newSlot(), {
+    project: 'r:/empty', profile: 'standard',
     createdAt: '2020-01-01 00:00:00', lastSeenAt: '2020-01-01 00:00:00',
   })
   assert.equal(store.save(), true)
-  assert.deepEqual(store.sweepEmptySlots(), ['R:/empty'])
+  assert.deepEqual(store.sweepEmptySlots(), ['r:/empty'])
   assert.equal(store.save(), true)
-  assert.equal(store.state.projects['R:/empty'], undefined)
+  assert.equal(store.state.projects['r:/empty'], undefined)
 
   const reloaded = makeEnv({ dir: env.dir, bootId: 'S2' })
-  assert.equal(reloaded.store.state.projects['R:/empty'], undefined, '被回收的槽不得被磁盘旧快照复活')
+  assert.equal(reloaded.store.state.projects['r:/empty'], undefined, '被回收的槽不得被磁盘旧快照复活')
   assert.match(fs.readFileSync(path.join(env.dir, 'archive', 'dead-slots.jsonl'), 'utf8'), /"kind":"empty-slot"/)
 })
 
@@ -262,17 +262,17 @@ test('空槽 emptySince 跨 save/reload 保真:老空槽按时回收、回收后
   }
   const old = fmt(Date.now() - SWEEP_EMPTY_TTL_MS - 60 * 1000)
   const now = fmt(Date.now())
-  store.state.projects['R:/empty'] = Object.assign(newSlot(), {
-    project: 'R:/empty', profile: 'standard',
+  store.state.projects['r:/empty'] = Object.assign(newSlot(), {
+    project: 'r:/empty', profile: 'standard',
     createdAt: old, emptySince: old, lastSeenAt: now,
   })
   assert.equal(store.save(), true)
 
   const reloaded = makeEnv({ dir: env.dir, bootId: 'S2' })
-  assert.equal(reloaded.store.state.projects['R:/empty'].emptySince, old, 'emptySince 不得在 save/reload 时被重置成 now')
-  assert.deepEqual(reloaded.store.sweepEmptySlots(), ['R:/empty'], '老空槽重载后 7 天 TTL 必须到点')
+  assert.equal(reloaded.store.state.projects['r:/empty'].emptySince, old, 'emptySince 不得在 save/reload 时被重置成 now')
+  assert.deepEqual(reloaded.store.sweepEmptySlots(), ['r:/empty'], '老空槽重载后 7 天 TTL 必须到点')
   assert.equal(reloaded.store.save(), true)
 
   const again = makeEnv({ dir: env.dir, bootId: 'S3' })
-  assert.equal(again.store.state.projects['R:/empty'], undefined, '被回收的空槽不得被磁盘旧快照复活')
+  assert.equal(again.store.state.projects['r:/empty'], undefined, '被回收的空槽不得被磁盘旧快照复活')
 })
