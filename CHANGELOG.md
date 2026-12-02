@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.1 (2026-12-02) — 工程化收口:doctor / 去重 / CI 门禁
+
+> 对应修复路线 WP-20 ~ WP-23 的收口部分(WP-20 拆分与 WP-21/22/23 主体已在 0.1.0 提前落地,见 0.1.0 条目)。
+
+### 新能力
+
+- **`scripts/doctor.mjs`(E-08)**:只读自检入口。检查 profile / 插件包 / 组合层声明(bundle 与物化两条路都认)/ `state.json`(schema/migrations/锁/仲裁/归档)/ `profiles.json`(工作区外、沙箱拒写)/ 源码与安装版本差异;输出 PASS/WARN/FAIL + 下一步,`--json` 机器可读。`npm run doctor` / `node scripts/doctor.mjs --profile desktop`。
+- **README/使用说明**:排障入口与文档同步(doctor、preflight、`$DSH_PROFILE`、`--uninstall` 准确文案)。
+
+### 修复/去重
+
+- **Q-03 `ROOT_PROP` ×4 去重**:四个工具 schema 的 `root` 参数合并到 `lib/text.js` 单一实现;旧 `utils.js` 导出面保持兼容(仅新增 `ROOT_PROP` 转发,拆分测试已登记)。
+- 死代码清理延续:`DOC_BEGIN/END`、`LEDGER_BEGIN/END`、`persistIfChanged`、`undoWindowStamp` 已删除(0.1.0 提交)。
+
+### 测试与门禁
+
+- 全量 **402/402** 通过;`measure-tokens` 三项 PASS(工具定义 6554B/6656B、技能目录 5394B/5734B、脚手架 2852.6/3800 token);`check-host-contract --require` 0 告警;`check-docs`、`sync-preset --check`、`preflight` 全绿。
+- CI:`.github/workflows/preflight.yml`(Node 22/24;无宿主时契约显式标黄,不冒充绿)。
+
 ## 0.1.0 (2026-12-02) — 产品化:工具面合并 / Token 预算 / 技能可见性 / 可观测性
 
 > 对应修复路线 WP-16 ~ WP-19(0.1.0 产品化批),并**提前落地**原计划 0.1.1 的 WP-20/21/22 与 WP-23 文档同步(见文末)。工具面从"七/八个工具"收敛为 **4 个工具面 + 5 个 deprecated 旧名**。

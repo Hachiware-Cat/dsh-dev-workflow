@@ -1,6 +1,6 @@
 {
   "name": "dsh-dev-workflow",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "DSH 插件:4 个工具面(relay / relay_spawn / workflow_state / api_contract)+ 5 个 deprecated 旧名 + 24 份随包技能 + 三份内置角色档案(可自定义)。角色=同一棵 subagent 树里的会话,Agent Teams 任务板接入;状态文档/台账由插件按 sandboxPolicy 直接落盘,失败回落会话 write。详见 README.md。",
   "keywords": [

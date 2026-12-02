@@ -149,11 +149,11 @@ const LEGACY_EXPORTS = [
 ]
 
 /** 拆分时从 `utils.js` 模块私有提升为 `text.js` 具名导出的唯一新增名字。 */
-const NEW_EXPORTS = ['numOr']
+const NEW_EXPORTS = ['numOr', 'ROOT_PROP']
 
 // ── 1. 兼容面 ───────────────────────────────────────────────────────────────
 
-test('拆分后 utils.js 的旧导出面一个不少(113 个),只多一个 numOr', () => {
+test('拆分后 utils.js 的旧导出面一个不少(113 个),只多 numOr/ROOT_PROP', () => {
   assert.equal(LEGACY_EXPORTS.length, 113)
   const missing = LEGACY_EXPORTS.filter((n) => !(n in utils))
   assert.deepEqual(missing, [], `旧具名导出丢失:${missing.join(', ')}`)
