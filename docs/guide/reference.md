@@ -441,6 +441,8 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 - **`.active` 可选**：只有固定 `stateName=`/`profile=`、写 `off`、写 `approval=skip` 时才需要。
 - **共享服务由调度者托管**：数据库/后端/dev server 等长驻进程只挂在主会话名下并自愈守护（角色会话结束会带走其进程），纪律见 8.9。
 - **worktree 隔离未落地（0.2.0）**：只做 spike 与设计；实际交付的是 `blockedBy` 任务依赖与 `writeScopes` 冲突警告/可选硬拦。见 [`docs/worktree-spike.md`](../worktree-spike.md)。
+- **按单角色收窄技能**：受宿主 `SkillProvider.list(cwd)` 契约限制，当前只能按档案并集；路线与决策见 [`docs/skill-scope-spike.md`](../skill-scope-spike.md)。
+- **自动流程引擎**：当前只有阶段/任务/ack 等"零件"，没有自动调度；建议型/半自动/全自动的分界与风险见 [`docs/auto-engine-spike.md`](../auto-engine-spike.md)。
 
 ## 十一、附录：旧版差异（0.1.0-alpha → 0.0.5）
 
