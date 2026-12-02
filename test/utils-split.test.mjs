@@ -149,7 +149,7 @@ const LEGACY_EXPORTS = [
 ]
 
 /** 拆分时从 `utils.js` 模块私有提升为 `text.js` 具名导出的唯一新增名字。 */
-const NEW_EXPORTS = ['numOr', 'ROOT_PROP']
+const NEW_EXPORTS = ['numOr', 'ROOT_PROP', 'clipCodePoints', 'versionWarnLines', 'normalizeKickoffRoles']
 
 // ── 1. 兼容面 ───────────────────────────────────────────────────────────────
 

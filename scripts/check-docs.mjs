@@ -94,6 +94,18 @@ for (const [label, re] of [
   check(!re.test(docs), label, '文档里仍有已删除的旧口径')
 }
 
+// 8) 随包技能文档(P-05/Q-05 收尾):不得残留已合并工具数量的旧说法
+const skillsDir = path.join(ROOT, 'skills')
+if (fs.existsSync(skillsDir)) {
+  for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const file = path.join(skillsDir, entry.name, 'SKILL.md')
+    if (!fs.existsSync(file)) continue
+    const text = fs.readFileSync(file, 'utf8')
+    check(!/七工具|七个工具|7 个工具|25 份/.test(text), `skills/${entry.name}/SKILL.md 旧工具数说法`, '已合并为 4 工具面 + 5 deprecated 旧名')
+  }
+}
+
 console.log('──────────────── 文档一致性 ────────────────')
 if (problems.length === 0) {
   console.log(`✅ 文档一致性检查通过(技能 ${skillCount} 份 / relay ${actionCount} 个 action)`)

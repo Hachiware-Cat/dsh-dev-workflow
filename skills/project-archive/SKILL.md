@@ -156,7 +156,7 @@ DSH 会沿目录链逐层注入,所以**每层可以有自己的 `AGENTS.md`**,�
 ## 六、与 dsh-dev-workflow / api-docs 衔接
 
 - **开工顺序**:建档 → 再 `relay action=kickoff` / `relay_spawn` 派角色(`kickoff` 是 `relay` 的一个 action,**不是**独立工具),这样每个角色子会话的启动基线里就带着项目上下文
-- **与流程文档的分工**:`AGENTS.md` 是**项目事实基线**(技术栈 / 命令 / 目录),`docs/workflow/项目经理.md`(需求)与 `架构师.md`(设计)是**流程产出** —— 两者不重复:事实变了改档案,需求与设计变了走 `workflow_state_save`
+- **与流程文档的分工**:`AGENTS.md` 是**项目事实基线**(技术栈 / 命令 / 目录),`docs/workflow/项目经理.md`(需求)与 `架构师.md`(设计)是**流程产出** —— 两者不重复:事实变了改档案,需求与设计变了走 `workflow_state(action=save)`(旧名 `workflow_state_save`;新入口 `workflow_state(action=save)`,0.2.0 删)
 - **兄弟技能 `api-docs`**:有接口的项目,建档时提示用户接口文档也一并生成(`接口文档.md` 落在**项目根**(优先)或 `docs/接口文档.md` —— ⚠️ **不是** `docs/api/`,那一层是机器可校验的契约目录 `docs/api/*.yaml`,两者别混);在档案「目录结构」里注明接口文档位置,接口文档里发现的框架 / 依赖新事实回写档案
 
 ## 七、Pitfalls

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.2 (2026-12-02) — 收尾:去重 / kickoffRoles / 技能文档 / 安装器 E2E / 路线校验
+
+### 新能力
+
+- **`profile.kickoffRoles`(§5.2 兼容开关)**:`'coordinator'`(内置默认)/`'all'`/角色数组;`kickoff` 未传 `roles` 时按档案决定派谁,显式 `roles` 与 `roles=["all"]` 仍优先。回执 `rolesDefaulted`/`kickoffRolesMode`,非法值回落 coordinator 并给 `kickoffRolesInvalid` 告警。
+- **`scripts/check-roadmap.mjs`**:只读核对「分析报告编号 → 修复路线」覆盖与 §1 映射表 98 项合计;缺文档显式 SKIPPED(`--strict` 下 exit 2);已接入 `preflight`。
+- **安装器 CLI 端到端可测化**:`main()` 抽成导出 `runInstall({argv, env, log, cwd}) -> Promise<number>`(不再 `process.exit`),新增 5 条进程内 E2E(缺 profile/dry-run 不写/真装/卸载/重装幂等)。**安装语义、文案、退出码不变**。
+
+### 修复/去重
+
+- **Q-03 版本告警去重**:新增 `text.versionWarnLines(versions, opts)`;6 处渲染改用它,历史文案逐字保留(磁盘来源/rebuild 文案/内联格式通过 options 区分)。
+- **Q-03 码点截断去重**:新增 `text.clipCodePoints(text, max, opts)`;替换 relay 只读/台账/仲裁等 5 处同语义截断,保留 8 处语义不同实现并记录。
+- **陈旧注释**:`roles.js` 两处「spawn 契约没有 cwd」改为真实口径(子会话 cwd=项目根);`store.js` 脏标记 API 注释改为"外部显式标记/逃生入口"(无代码删除)。
+- **技能文档(Q-05)**:5 份 `SKILL.md` 修正过期的工具名/只读白名单/`template` 直写口径(旧名保留但标注 0.2.0 删);`check-docs` 新增 24 份技能文档的旧工具数量扫描。
+- **使用说明漂移**:修正版本示例、`api_contract template` 直写与覆盖规则、旧入口行内注。
+
+### 测试与门禁
+
+- 全量测试 **412/412**(新增 install E2E 5 项、kickoffRoles/helper 用例;`utils-split` 导出面登记 5 个新 helper)。
+- `preflight`:Token(工具 6582B/6656B)、预设快照、路线覆盖 35+98、文档一致性、宿主契约全部通过;**按 D-9 只跑本地 preflight,不推送 origin**。
+
 ## 0.1.1 (2026-12-02) — 工程化收口:doctor / 去重 / CI 门禁
 
 > 对应修复路线 WP-20 ~ WP-23 的收口部分(WP-20 拆分与 WP-21/22/23 主体已在 0.1.0 提前落地,见 0.1.0 条目)。

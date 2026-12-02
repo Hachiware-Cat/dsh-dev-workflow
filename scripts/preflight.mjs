@@ -50,6 +50,7 @@ if (!skipTests) steps.push({ name: '单元测试', script: 'run-tests.mjs', args
 steps.push({ name: '宿主契约', script: 'check-host-contract.mjs', args: ['--require'], optional: false, allowNoHost: true })
 steps.push({ name: 'Token 基线', script: 'measure-tokens.mjs', args: [], optional: true })
 steps.push({ name: '预设行快照', script: 'sync-preset.mjs', args: ['--check'], optional: true })
+steps.push({ name: '路线覆盖', script: 'check-roadmap.mjs', args: [], optional: true })
 steps.push({ name: '文档一致性', script: 'check-docs.mjs', args: [], optional: true })
 
 let failed = 0

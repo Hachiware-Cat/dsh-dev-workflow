@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 5 个 deprecated 旧名（0.2.0 删）+ 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。旧名只是薄包装，现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.1.1**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.1.2**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -48,7 +48,7 @@ relay action=kickoff goal="给订单服务加一个取消接口"
 relay action=kickoff goal="…" roles=["arch","be","fe"]
 ```
 
-`kickoff` 会确保激活、按档案派角色，并由插件**直写**初始 `docs/workflow/流程状态.md`（失败才回全文交会话 `write`）。默认不传 `roles` 时只派 @pm（回执 `rolesDefaulted:true`）；要一次派齐必须显式 `roles=["all"]`。
+`kickoff` 会确保激活、按档案派角色，并由插件**直写**初始 `docs/workflow/流程状态.md`（失败才回全文交会话 `write`）。不传 `roles` 时按**档案的 `kickoffRoles`** 决定（内置默认 `coordinator`，即只派 @pm；可配 `'all'` 或角色数组），回执 `rolesDefaulted:true` + `kickoffRolesMode`；显式 `roles` 优先，`roles=["all"]` 仍是一次派齐。
 
 **2. 确认需求：登记「用户已确认最终稿」**
 
@@ -119,7 +119,7 @@ relay action=archive                              # 保留历史、清等待/解
 
 - **独立审批工具 `workflow_state_approve`（D-7）**：登记「用户已确认需求最终稿」不再只是 `save` 的旁参数。默认要求登记前 30 分钟内主会话调用过 `ask_user_question`；没有证据回 `evidence_required`，确需自证要显式 `selfCertified=true`（回执/台账红字）；`track` 档无证据放行但标红。只有主会话能调。
 - **机器可读阶段（F-04）**：`workflow_state_save phase=pm|arch|be|fe|qa|done` 在状态文档头部写 `dsh-dev-workflow:phase` marker；`status`/`load` 读回 `phase/phaseAt/phaseNext`，render 显示「阶段:arch → 建议下一位 @be」。非法 phase 不覆盖旧 marker，只回执点名。
-- **D-1/D-6 正式生效**：`kickoff` 默认只派协调者（`roles=["all"]` 才全派）；主会话派未确认生产角色默认 `bypass_required`，显式 `bypass=true` 才放行（回执/台账红字）。
+- **D-1/D-6 正式生效**：`kickoff` 默认按档案 `kickoffRoles` 派（内置 `coordinator`，回执 `rolesDefaulted:true`；`roles=["all"]` 全派）；主会话派未确认生产角色默认 `bypass_required`，显式 `bypass=true` 才放行（回执/台账红字）。
 - **QA 静态审查（D-2）**：QA 人设/文档不再承诺「独立跑测试/通过率/独立复算」；测试证据由 @be 交原始输出。
 
 ## 0.0.7 变更（协作语义批次）

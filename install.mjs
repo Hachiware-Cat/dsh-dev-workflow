@@ -92,12 +92,61 @@ const MATERIALIZE_REASON = [
   '(版本号不再硬编码:以 `dsh --version` 与本机 profile 的 node_modules 实际为准。)',
 ]
 
+/** runInstall 内部的「中止」信号:只携带退出码,由 runInstall 捕获后 `return code`。 */
+class InstallAbort extends Error {
+  constructor(code) {
+    super(`install abort ${code}`)
+    this.name = 'InstallAbort'
+    this.code = code
+  }
+}
+
+/**
+ * 在 runInstall 内部中止安装 —— 等价于旧实现里的 `process.exit(code)`,但不结束进程。
+ * @param {number} code - 要返回的退出码。
+ * @throws {InstallAbort} 总是抛出,由 runInstall 转为返回值。
+ */
+function abortInstall(code) {
+  throw new InstallAbort(code)
+}
+
+/**
+ * 归一化日志口,让 runInstall 的进程内测试能逐行捕获输出:
+ *   · 不传 → `console.log` / `console.error`;
+ *   · 传函数 → 该函数同时接收 stdout 与 stderr(测试最省事);
+ *   · 传 `{log, error, write}` 对象 → 缺省项回落 console。
+ * `write` 只用于逐字输出受管段预览(默认借用 `log`,去掉末尾换行以保持 console.log 的语义)。
+ * @param {Function|{log?: Function, error?: Function, write?: Function}} [log] - 注入的日志口。
+ * @returns {{log: Function, error: Function, write: Function}} 三个输出函数。
+ */
+function normalizeLog(log) {
+  if (typeof log === 'function') {
+    return {
+      log: (...args) => log(...args),
+      error: (...args) => log(...args),
+      write: (text) => log(String(text).replace(/\n$/, '')),
+    }
+  }
+  const source = log !== null && typeof log === 'object' ? log : {}
+  const logFn = typeof source.log === 'function' ? source.log : console.log
+  const errorFn = typeof source.error === 'function' ? source.error : console.error
+  return {
+    log: (...args) => logFn(...args),
+    error: (...args) => errorFn(...args),
+    write: typeof source.write === 'function'
+      ? (text) => source.write(String(text))
+      : (text) => logFn(String(text).replace(/\n$/, '')),
+  }
+}
+
 /**
  * 解析命令行。
- * @param {string[]} argv - process.argv.slice(2)。
+ * @param {string[]} argv - 命令行参数(生产为 process.argv.slice(2))。
+ * @param {{error: Function}} log - 归一化日志口(参数错误走 error)。
  * @returns {{profile?: string, dryRun: boolean, uninstall: boolean, keepLegacyDir: boolean, skipCopy: boolean}} 选项。
+ * @throws {InstallAbort} 参数错误时抛出,退出码 2。
  */
-function parseArgs(argv) {
+function parseArgs(argv, log) {
   const options = {
     profile: undefined,
     dryRun: false,
@@ -120,11 +169,11 @@ function parseArgs(argv) {
     else if (arg === '--profile') { options.profile = argv[index + 1]; index += 1 }
     else if (arg.startsWith('--profile=')) options.profile = arg.slice('--profile='.length)
     else if (Object.hasOwn(removed, arg)) {
-      console.error(`✗ ${arg} 在声明式 preset 下已无意义:${removed[arg]}`)
-      process.exit(2)
+      log.error(`✗ ${arg} 在声明式 preset 下已无意义:${removed[arg]}`)
+      abortInstall(2)
     } else {
-      console.error(`未知参数:${arg}`)
-      process.exit(2)
+      log.error(`未知参数:${arg}`)
+      abortInstall(2)
     }
   }
   return options
@@ -174,19 +223,21 @@ export function resolveDefaultProfile(env, home) {
 /**
  * 同源守卫:目标目录若就是本包自身(link/junction 安装),复制会变成
  * `copyDir(源, 源)` 的无限递归 —— 直接拒绝并给出照做得到的出路。
+ * @param {string} sourceDir - 包根目录(生产默认本文件所在目录)。
  * @param {string} targetDir - `<profile>/node_modules/dsh-dev-workflow`。
- * @returns {void} 同源时 exit 2。
+ * @param {{error: Function}} log - 归一化日志口。
+ * @throws {InstallAbort} 同源时抛出,退出码 2。
  */
-function guardSelfCopy(targetDir) {
-  if (!sameDirectory(SOURCE_DIR, targetDir)) return
-  console.error('\n✗ 拒绝复制:目标目录就是本包自身(该 profile 已通过 bundle / link 安装)')
-  console.error(`   包目录:${SOURCE_DIR}`)
-  console.error(`   目标  :${targetDir}(realpath 与包目录相同)`)
-  console.error('   现在再跑物化安装会变成"包复制到自己",必须停手。可选做法:')
-  console.error('     · 已是 bundle 路线:什么都不用做;要刷新组合层用 --skip-copy --dry-run 先看,再 --skip-copy 落组合层;')
-  console.error('     · 想换成物化路线:先在 profile 里 dsh plugin remove dsh-dev-workflow(或删掉该 link),再重跑本脚本;')
-  console.error('     · 只想撤受管段:node install.mjs --uninstall')
-  process.exit(2)
+function guardSelfCopy(sourceDir, targetDir, log) {
+  if (!sameDirectory(sourceDir, targetDir)) return
+  log.error('\n✗ 拒绝复制:目标目录就是本包自身(该 profile 已通过 bundle / link 安装)')
+  log.error(`   包目录:${sourceDir}`)
+  log.error(`   目标  :${targetDir}(realpath 与包目录相同)`)
+  log.error('   现在再跑物化安装会变成"包复制到自己",必须停手。可选做法:')
+  log.error('     · 已是 bundle 路线:什么都不用做;要刷新组合层用 --skip-copy --dry-run 先看,再 --skip-copy 落组合层;')
+  log.error('     · 想换成物化路线:先在 profile 里 dsh plugin remove dsh-dev-workflow(或删掉该 link),再重跑本脚本;')
+  log.error('     · 只想撤受管段:node install.mjs --uninstall')
+  abortInstall(2)
 }
 
 /**
@@ -217,14 +268,19 @@ function countFiles(dir) {
   return count
 }
 
-/** 本包将复制的文件总数(DIRS + FILES)。导出供 `test/install-cli.test.mjs` 的沙箱后备校验。 */
-export function expectedCopyCount() {
+/**
+ * 本包将复制的文件总数(DIRS + FILES)。导出供 `test/install.test.mjs` 的复制完整性校验。
+ * @param {string} [rootDir] - 包根目录(默认 SOURCE_DIR;测试注入临时根时显式传)。
+ * @returns {number} 文件总数。
+ */
+export function expectedCopyCount(rootDir) {
+  const root = rootDir === undefined || rootDir === null ? SOURCE_DIR : resolve(String(rootDir))
   let count = 0
   for (const dir of DIRS) {
-    const full = join(SOURCE_DIR, dir)
+    const full = join(root, dir)
     if (existsSync(full)) count += countFiles(full)
   }
-  for (const file of FILES) if (existsSync(join(SOURCE_DIR, file))) count += 1
+  for (const file of FILES) if (existsSync(join(root, file))) count += 1
   return count
 }
 
@@ -233,10 +289,14 @@ export function expectedCopyCount() {
  * 目标已存在时先改名留档、成功后才删;失败则回滚。
  * 导出供测试的沙箱后备路径(禁子进程的环境里直接调用纯逻辑)。
  * @param {string} targetDir - `<profile>/node_modules/dsh-dev-workflow`。
- * @returns {number} 复制的文件数。
+ * @param {object} [options] - 选项。
+ * @param {boolean} [options.keepPrevious] - 保留旧包留档(调用方写组合层失败时回滚用)。
+ * @param {string} [options.root] - 包根目录(默认 SOURCE_DIR;只给测试注入用)。
+ * @returns {number|{copied: number, previous: string}} 文件数;keepPrevious 时为带留档路径的对象。
  */
 export function copyPackage(targetDir, options) {
   const opts = options || {}
+  const root = opts.root === undefined || opts.root === null ? SOURCE_DIR : resolve(String(opts.root))
   const parent = dirname(targetDir)
   mkdirSync(parent, { recursive: true })
   const temporary = `${targetDir}.install-tmp-${uniqueSuffix()}`
@@ -244,17 +304,17 @@ export function copyPackage(targetDir, options) {
   let previousKept = ''
   try {
     for (const dir of DIRS) {
-      const from = join(SOURCE_DIR, dir)
+      const from = join(root, dir)
       if (existsSync(from)) copied += copyDir(from, join(temporary, dir))
     }
     for (const file of FILES) {
-      const from = join(SOURCE_DIR, file)
+      const from = join(root, file)
       if (existsSync(from)) {
         writeFileSync(join(temporary, file), readFileSync(from))
         copied += 1
       }
     }
-    const expected = expectedCopyCount()
+    const expected = expectedCopyCount(root)
     if (copied !== expected || copied === 0) {
       throw new Error(`复制文件数不符:实际 ${copied},应为 ${expected}`)
     }
@@ -358,73 +418,107 @@ export async function hostVersionSelfCheck(enginesRange, env) {
 }
 
 /**
- * 主流程。**只在被直接执行时调用**。
+ * 安装器主流程(**进程内可测**)。**不调用 `process.exit`**:
+ * 所有旧 `process.exit(N)` 都改成 `return N`;`main` 只把它写进 `process.exitCode`。
  *
- * 这个守卫是刻意加的:在此之前本文件一被 `import` 就会解析 argv、复制文件、必要时
- * `process.exit` —— 于是里面的函数一个都测不了。纯逻辑已搬去 `lib/install-patch.mjs`,
- * 这里只负责 argv、文件系统动作与输出。
- * @returns {Promise<void>}
+ * 退出码语义(与旧 CLI 逐条一致):
+ *   0 = 成功(--uninstall 成功、--dry-run 预览成功同样为 0);
+ *   1 = profile/包文件缺失、包根补丁层不合法、写入前自证失败、铺包失败、组合层写入失败,
+ *       以及未预期异常(旧实现 catch 后 exit 1);
+ *   2 = 参数错误、同源复制被拒、宿主版本不满足 engines.dsh。
+ *
+ * @param {object} [options] - 注入点;生产不传任何参数即可。
+ * @param {string[]} [options.argv] - 命令行参数(默认 `process.argv.slice(2)`)。
+ * @param {object} [options.env] - 环境变量(默认 `process.env`)。
+ * @param {Function|{log?: Function, error?: Function, write?: Function}} [options.log] -
+ *   日志口(默认 console;传函数时该函数同时接收 stdout / stderr)。
+ * @param {string} [options.cwd] - 包根目录(默认本文件所在目录 SOURCE_DIR;给测试注入用)。
+ * @returns {Promise<number>} 退出码;不抛异常、不结束进程。
  */
-async function main() {
-  const options = parseArgs(process.argv.slice(2))
-  const home = process.env.DSH_HOME ?? join(homedir(), '.dsh')
+export async function runInstall(options = {}) {
+  const opts = options || {}
+  const log = normalizeLog(opts.log)
+  const env = opts.env === undefined || opts.env === null ? process.env : opts.env
+  const argv = Array.isArray(opts.argv) ? opts.argv : process.argv.slice(2)
+  const root = opts.cwd === undefined || opts.cwd === null ? SOURCE_DIR : resolve(String(opts.cwd))
+  try {
+    return await installMain({ argv, env, root, log })
+  } catch (error) {
+    if (error instanceof InstallAbort) return error.code
+    log.error(`\n✗ 安装器异常退出:${(error && error.stack) || error}`)
+    return 1
+  }
+}
+
+/**
+ * runInstall 的流程本体:只负责 argv、文件系统动作与输出。
+ * @param {object} context - runInstall 归一化后的上下文。
+ * @param {string[]} context.argv - 命令行参数。
+ * @param {object} context.env - 环境变量。
+ * @param {string} context.root - 包根目录(生产 = SOURCE_DIR)。
+ * @param {{log: Function, error: Function, write: Function}} context.log - 日志口。
+ * @returns {Promise<number>} 退出码(0/1/2)。
+ */
+async function installMain({ argv, env, root, log }) {
+  const options = parseArgs(argv, log)
+  const home = env.DSH_HOME ?? join(homedir(), '.dsh')
   const profileDir = options.profile !== undefined
     ? resolveProfileOption(options.profile, home)
-    : resolveDefaultProfile(process.env, home)
+    : resolveDefaultProfile(env, home)
   const packageDir = join(profileDir, 'node_modules', PACKAGE_NAME)
   const patchFile = join(profileDir, PROFILE_PATCH_FILENAME)
   const presetRoot = join(profileDir, PRESET_DIR_NAME)
   const legacyPresetDir = join(presetRoot, PRESET_ID)
-  const packagePatchFile = join(SOURCE_DIR, 'cordis.patch.yml')
+  const packagePatchFile = join(root, 'cordis.patch.yml')
 
-  console.log(`profile      ${profileDir}`)
-  console.log(`package dir  ${packageDir}`)
-  console.log(`patch file   ${patchFile}`)
-  console.log(`mode         ${options.uninstall ? 'uninstall' : options.dryRun ? 'dry-run' : 'install'}`)
+  log.log(`profile      ${profileDir}`)
+  log.log(`package dir  ${packageDir}`)
+  log.log(`patch file   ${patchFile}`)
+  log.log(`mode         ${options.uninstall ? 'uninstall' : options.dryRun ? 'dry-run' : 'install'}`)
 
   if (!existsSync(profileDir)) {
-    console.error(`\n✗ profile 目录不存在:${profileDir}`)
-    process.exit(1)
+    log.error(`\n✗ profile 目录不存在:${profileDir}`)
+    return 1
   }
   if (!existsSync(packagePatchFile)) {
-    console.error(`\n✗ 找不到包根 cordis.patch.yml:${packagePatchFile}`)
-    process.exit(1)
+    log.error(`\n✗ 找不到包根 cordis.patch.yml:${packagePatchFile}`)
+    return 1
   }
   const packagePatchText = readText(packagePatchFile).replace(/\r\n/g, '\n')
   if (listEntryIds(packagePatchText).length !== 0) {
-    console.error('\n✗ 包根 cordis.patch.yml 应该是**补丁层**(顶层 `- insert:`),不是条目列表')
-    process.exit(1)
+    log.error('\n✗ 包根 cordis.patch.yml 应该是**补丁层**(顶层 `- insert:`),不是条目列表')
+    return 1
   }
   const declaresPreset = new RegExp(`^\\s*-\\s*id:\\s*${PRESET_ROW_ID}\\s*$`, 'm').test(packagePatchText)
   if (!declaresPreset) {
-    console.error(`\n✗ 包根 cordis.patch.yml 里没有 ${PRESET_ROW_ID} 那一行 —— 物化它等于什么都没装`)
-    process.exit(1)
+    log.error(`\n✗ 包根 cordis.patch.yml 里没有 ${PRESET_ROW_ID} 那一行 —— 物化它等于什么都没装`)
+    return 1
   }
 
-  const packageJson = readJson(join(SOURCE_DIR, 'package.json'))
+  const packageJson = readJson(join(root, 'package.json'))
 
   // ── F-14 宿主版本自检(安装前预检;--dry-run 同样出结论) ────────────────────
   // 口径:安装器**只做安装前预检**。真正的门禁在宿主:bundle 路线加载时按 engines.dsh
   // 拒绝不兼容包;物化路线的预设行在挂载时由 preset registry 过兼容性判定(不兼容被
   // disabled,不会静默运行)。读不到宿主版本 → warn 不阻断(换机/CI 合法)。
   const enginesDsh = packageJson.engines && packageJson.engines.dsh ? String(packageJson.engines.dsh) : ''
-  const hostCheck = await hostVersionSelfCheck(enginesDsh)
+  const hostCheck = await hostVersionSelfCheck(enginesDsh, env)
   if (hostCheck.status === 'mismatch') {
-    console.error(`\n✗ 宿主版本不满足 engines.dsh:宿主 ${hostCheck.host} / 要求 ${hostCheck.range}`)
-    console.error(`  宿主路径:${hostCheck.path || '(未知)'}(${hostCheck.source || '未知来源'})`)
-    console.error('  这条插件版本无法在这个宿主上正常加载。出路:')
-    console.error('    · 升级 DeepSeek Harness(桌面版/CLI)到满足 engines.dsh 的版本后重跑;')
-    console.error(`    · 或改装与宿主 ${hostCheck.host} 匹配的 dsh-dev-workflow 版本;`)
-    console.error('    · 只想看将写什么可用 --dry-run(同一个自检也会跑,且不写任何文件)。')
-    process.exit(2)
+    log.error(`\n✗ 宿主版本不满足 engines.dsh:宿主 ${hostCheck.host} / 要求 ${hostCheck.range}`)
+    log.error(`  宿主路径:${hostCheck.path || '(未知)'}(${hostCheck.source || '未知来源'})`)
+    log.error('  这条插件版本无法在这个宿主上正常加载。出路:')
+    log.error('    · 升级 DeepSeek Harness(桌面版/CLI)到满足 engines.dsh 的版本后重跑;')
+    log.error(`    · 或改装与宿主 ${hostCheck.host} 匹配的 dsh-dev-workflow 版本;`)
+    log.error('    · 只想看将写什么可用 --dry-run(同一个自检也会跑,且不写任何文件)。')
+    return 2
   }
   if (hostCheck.status === 'ok') {
     const hostNote = hostCheck.path ? `(${hostCheck.source})` : ''
-    console.log(hostCheck.range === ''
+    log.log(hostCheck.range === ''
       ? `• 宿主版本自检 ✓ 宿主 ${hostCheck.host}${hostNote}(本包未声明 engines.dsh,只报告宿主版本)`
       : `• 宿主版本自检 ✓ 宿主 ${hostCheck.host} 满足 engines.dsh=${hostCheck.range}${hostNote}`)
   } else {
-    console.log(`• 宿主版本自检 ⚠️ 跳过:${hostCheck.reason}(不阻断安装)`)
+    log.log(`• 宿主版本自检 ⚠️ 跳过:${hostCheck.reason}(不阻断安装)`)
   }
 
   const patchText = existsSync(patchFile) ? readText(patchFile) : ''
@@ -433,20 +527,20 @@ async function main() {
   if (options.uninstall) {
     const result = stripManagedSection(patchText)
     if (!result.removed) {
-      console.log('• 组合里没有受管段,无需撤销')
+      log.log('• 组合里没有受管段,无需撤销')
     } else {
       const backup = writeAtomic(patchFile, result.text, '.uninstall-dsh-dev-workflow.bak', options.dryRun)
-      console.log(options.dryRun
+      log.log(options.dryRun
         ? '• 将删除受管段'
         : `✓ 已删除受管段${backup === '' ? '' : `(原文件备份为 ${backup.replace(`${profileDir}\\`, '')})`}`)
     }
     if (hasDeadRosterRow(result.text)) {
-      console.log('⚠️ 组合里还留着一处 `- id: agent-presets` 覆盖 —— 那一行在新版本里不存在,')
-      console.log('   建议删掉(重跑本脚本的 install 模式会自动摘掉它)。')
+      log.log('⚠️ 组合里还留着一处 `- id: agent-presets` 覆盖 —— 那一行在新版本里不存在,')
+      log.log('   建议删掉(重跑本脚本的 install 模式会自动摘掉它)。')
     }
-    console.log('\n⚠️ 撤掉受管段之后,名册里就不再出现 dsh-dev-workflow 预设了。')
-    console.log('   要用 bundle 路线就接着执行:plugin_manager install_bundle(target = 本包目录)。')
-    process.exit(0)
+    log.log('\n⚠️ 撤掉受管段之后,名册里就不再出现 dsh-dev-workflow 预设了。')
+    log.log('   要用 bundle 路线就接着执行:plugin_manager install_bundle(target = 本包目录)。')
+    return 0
   }
 
   const beforeIds = listEntryIds(patchText)
@@ -464,13 +558,13 @@ async function main() {
   const dead = stripDeadRosterEntry(own.text)
   const working = dead.text
   if (own.removed) {
-    console.log('• 摘掉本插件旧的受管段(哨兵 + 说明头 + 那一条 - insert:)')
-    console.log(`  段内保留的其它条目 ${own.keptIds.length} 条:${own.keptIds.join(', ') || '(无)'}`)
+    log.log('• 摘掉本插件旧的受管段(哨兵 + 说明头 + 那一条 - insert:)')
+    log.log(`  段内保留的其它条目 ${own.keptIds.length} 条:${own.keptIds.join(', ') || '(无)'}`)
   } else {
-    console.log('• 组合里没有本插件的受管段')
+    log.log('• 组合里没有本插件的受管段')
   }
   if (dead.removed) {
-    console.log(`• 摘掉旧版本的死行:${DEAD_ROSTER_ROW_ID}(新版本的名册行已改名 agent-preset-registry)`)
+    log.log(`• 摘掉旧版本的死行:${DEAD_ROSTER_ROW_ID}(新版本的名册行已改名 agent-preset-registry)`)
   }
 
   const section = renderPresetSection(packagePatchText, { reason: MATERIALIZE_REASON.join('\n') })
@@ -494,9 +588,9 @@ async function main() {
   const roundTrip = upsertManagedSection(stripManagedSection(next.text).text, section.text)
   if (roundTrip.text !== next.text) problems.push('受管段重跑不稳定:strip→render 后文件内容发生变化(幂等失败)')
   if (problems.length > 0) {
-    console.error('\n✗ 写入前的自证未通过,已**放弃写入**(profile 未改动):')
-    for (const problem of problems) console.error(`   · ${problem}`)
-    process.exit(1)
+    log.error('\n✗ 写入前的自证未通过,已**放弃写入**(profile 未改动):')
+    for (const problem of problems) log.error(`   · ${problem}`)
+    return 1
   }
 
   // ── ② 铺包(事务化:P-02) ────────────────────────────────────────────────────
@@ -504,36 +598,36 @@ async function main() {
   let packageRollback = ''
   let copiedPackage = false
   if (options.skipCopy) {
-    console.log('• 跳过铺包(--skip-copy)')
+    log.log('• 跳过铺包(--skip-copy)')
   } else if (options.dryRun) {
-    if (sameDirectory(SOURCE_DIR, packageDir)) {
-      console.log('⚠️ 目标目录就是本包自身(link/junction 安装):真跑 install 会被拒(同源复制);dry-run 仅预览组合层')
+    if (sameDirectory(root, packageDir)) {
+      log.log('⚠️ 目标目录就是本包自身(link/junction 安装):真跑 install 会被拒(同源复制);dry-run 仅预览组合层')
     }
-    console.log(`• 将复制 ${DIRS.join('/')} 与包根文件到 ${packageDir}`)
+    log.log(`• 将复制 ${DIRS.join('/')} 与包根文件到 ${packageDir}`)
   } else {
-    guardSelfCopy(packageDir)
+    guardSelfCopy(root, packageDir, log)
     try {
-      const result = copyPackage(packageDir, { keepPrevious: true })
+      const result = copyPackage(packageDir, { keepPrevious: true, root })
       copiedPackage = true
       packageRollback = String((result && result.previous) || '')
       const versionNote = packageJson.version ? `(版本 ${packageJson.version})` : ''
-      console.log(`✓ 已原子式复制 ${(result && result.copied) || 0} 个文件${versionNote}→ ${packageDir}`)
+      log.log(`✓ 已原子式复制 ${(result && result.copied) || 0} 个文件${versionNote}→ ${packageDir}`)
     } catch (error) {
-      console.error(`\n✗ 铺包失败(组合层未改动):${(error && error.message) || error}`)
-      process.exit(1)
+      log.error(`\n✗ 铺包失败(组合层未改动):${(error && error.message) || error}`)
+      return 1
     }
   }
 
-  console.log(`• 受管段:${next.mode === 'replaced' ? '替换已有段' : '追加'}(声明 ${PRESET_ROW_ID},正文取自包根 cordis.patch.yml)`)
+  log.log(`• 受管段:${next.mode === 'replaced' ? '替换已有段' : '追加'}(声明 ${PRESET_ROW_ID},正文取自包根 cordis.patch.yml)`)
   if (options.dryRun) {
-    console.log('\n--- 将写入的受管段 ---------------------------------------------')
-    process.stdout.write(section.text)
-    console.log('----------------------------------------------------------------')
-    console.log(`\n(preview)组合层将含 ${afterIds.length} 条顶层条目:${afterIds.join(', ')}`)
+    log.log('\n--- 将写入的受管段 ---------------------------------------------')
+    log.write(section.text)
+    log.log('----------------------------------------------------------------')
+    log.log(`\n(preview)组合层将含 ${afterIds.length} 条顶层条目:${afterIds.join(', ')}`)
   } else {
     try {
       const backup = writeAtomic(patchFile, next.text, '.install-dsh-dev-workflow.bak', false)
-      console.log(`✓ 已写入组合层${backup === '' ? '(原文件此前已备份过)' : `(原文件备份为 ${backup.replace(`${profileDir}\\`, '')})`}`)
+      log.log(`✓ 已写入组合层${backup === '' ? '(原文件此前已备份过)' : `(原文件备份为 ${backup.replace(`${profileDir}\\`, '')})`}`)
       // 组合层成功 → 才把旧包留档删掉;失败则回滚整包(见 catch)。
       if (packageRollback !== '') {
         try { fs.rmSync(packageRollback, { recursive: true, force: true }) } catch { /* 留档删不掉不影响安装 */ }
@@ -553,9 +647,9 @@ async function main() {
           }
         } catch { rolled = '回滚失败(需要人工处理)' }
       }
-      console.error(`\n✗ 组合层写入失败:${(error && error.message) || error}`)
-      console.error(`   profile 包目录:${rolled};组合层文件保持安装前内容(写入走临时文件+改名)`)
-      process.exit(1)
+      log.error(`\n✗ 组合层写入失败:${(error && error.message) || error}`)
+      log.error(`   profile 包目录:${rolled};组合层文件保持安装前内容(写入走临时文件+改名)`)
+      return 1
     }
   }
 
@@ -563,35 +657,43 @@ async function main() {
   if (existsSync(legacyPresetDir)) {
     const archived = `${legacyPresetDir}.legacy-${stamp()}`
     if (options.keepLegacyDir) {
-      console.log(`• 保留旧 preset 目录(--keep-legacy-dir):${legacyPresetDir}`)
+      log.log(`• 保留旧 preset 目录(--keep-legacy-dir):${legacyPresetDir}`)
     } else if (options.dryRun) {
-      console.log(`• 将把没人读的旧 preset 目录改名留档:${legacyPresetDir} → ${archived}`)
+      log.log(`• 将把没人读的旧 preset 目录改名留档:${legacyPresetDir} → ${archived}`)
     } else {
       renameSync(legacyPresetDir, archived)
-      console.log(`✓ 旧 preset 目录已改名留档(可自行删除):${archived}`)
+      log.log(`✓ 旧 preset 目录已改名留档(可自行删除):${archived}`)
     }
   } else {
-    console.log('• 没有旧 preset 目录需要留档')
+    log.log('• 没有旧 preset 目录需要留档')
   }
 
-  console.log('\n组合层写入后由 HMR 监听生效(桌面/Web 的 profile 补丁层会热重载;源码 lib/ 不在默认监听范围)之后:')
-  console.log(`  1. 新建会话时名册里会出现「工作流模式」(id = ${PRESET_ID});`)
-  console.log('  2. 选中它的会话才装得上本插件的工具与 24 份随包技能,别的预设一个字节都不装;')
-  console.log(`  3. 验证**预设可用**:新建会话的预设名册/设置里那张卡片不应有「加载失败」红字;再跑一次 \`node scripts/check-host-contract.mjs\`,退出码 0 = 行列表与宿主 standard 一致。`)
-  console.log(`     注意:plugin_manager list_plugins 里 include:preset-${PRESET_ID} 的 fiberPhase=active 只说明**声明行**挂上了,预设内部挂载失败不会改变它,别当验证。\n`)
-  console.log('  4. 在「工作流模式」会话的第一条消息里贴这句(整段可复制):')
-  console.log('     relay action=kickoff goal="用一句话写清要做什么"')
-  console.log('     之后照回执走;改 lib/ 源码后必须重启 DSH(只有 profile 补丁层走 HMR)。')
-  console.log('\n修好 profile 的 pnpm(在 profile 目录跑一次 `pnpm install`)之后,可以改走官方路线:')
-  console.log(`  plugin_manager install_bundle(target = ${SOURCE_DIR})  →  node install.mjs --uninstall`)
-  if (!options.dryRun && patchText === '') console.log(`\n(原组合层为空,已写成:${EMPTY_PATCH.trim()})`)
+  log.log('\n组合层写入后由 HMR 监听生效(桌面/Web 的 profile 补丁层会热重载;源码 lib/ 不在默认监听范围)之后:')
+  log.log(`  1. 新建会话时名册里会出现「工作流模式」(id = ${PRESET_ID});`)
+  log.log('  2. 选中它的会话才装得上本插件的工具与 24 份随包技能,别的预设一个字节都不装;')
+  log.log(`  3. 验证**预设可用**:新建会话的预设名册/设置里那张卡片不应有「加载失败」红字;再跑一次 \`node scripts/check-host-contract.mjs\`,退出码 0 = 行列表与宿主 standard 一致。`)
+  log.log(`     注意:plugin_manager list_plugins 里 include:preset-${PRESET_ID} 的 fiberPhase=active 只说明**声明行**挂上了,预设内部挂载失败不会改变它,别当验证。\n`)
+  log.log('  4. 在「工作流模式」会话的第一条消息里贴这句(整段可复制):')
+  log.log('     relay action=kickoff goal="用一句话写清要做什么"')
+  log.log('     之后照回执走;改 lib/ 源码后必须重启 DSH(只有 profile 补丁层走 HMR)。')
+  log.log('\n修好 profile 的 pnpm(在 profile 目录跑一次 `pnpm install`)之后,可以改走官方路线:')
+  log.log(`  plugin_manager install_bundle(target = ${root})  →  node install.mjs --uninstall`)
+  if (!options.dryRun && patchText === '') log.log(`\n(原组合层为空,已写成:${EMPTY_PATCH.trim()})`)
+  return 0
+}
+
+/** CLI 入口:只把 runInstall 的返回值写进 `process.exitCode`(不 process.exit)。 */
+async function main() {
+  const code = await runInstall()
+  process.exitCode = code
 }
 
 const invokedDirectly = process.argv[1] !== undefined
   && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 if (invokedDirectly) {
+  // runInstall 内部已兜住所有异常并返回退出码,这里只是最后一道保险。
   main().catch((error) => {
     console.error(`\n✗ 安装器异常退出:${(error && error.stack) || error}`)
-    process.exit(1)
+    process.exitCode = 1
   })
 }

@@ -195,6 +195,8 @@ test('status:progress 走 LIMITS 截断,gate 保留真实来源', async () => {
   const text = tools.renderState(res)[0].text
   assert.match(text, /激活门:state-doc/)
   assert.match(text, /版本不一致/)
+  // WP-21/Q-03:去重后必须仍用 workflow_state 的历史文案「磁盘 v…」(不点名 package.json)
+  assert.match(text, /⚠️ 版本不一致:进程内 v0\.0\.3-test ≠ 磁盘 v0\.9\.9-disk —— 部署后没重启/)
 })
 
 test('status:记住的开工记忆 → gate=remembered;load 同样带 gateSource', async () => {

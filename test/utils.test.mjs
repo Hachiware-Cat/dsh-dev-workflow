@@ -19,6 +19,8 @@ import {
   sha256Hex,
   normalizeDocText,
   sliceByBytes,
+  clipCodePoints,
+  versionWarnLines,
   pruneUndefined,
   withStateName,
   safeStateName,
@@ -33,6 +35,8 @@ import {
   renderLedger,
   gateDecision,
   normalizeProfile,
+  normalizeKickoffRoles,
+  buildProfileTable,
   requirementGatedRole,
   requirementStateText,
   extractRelayMarks,
@@ -713,4 +717,115 @@ test('sha256HexBytes:对原始字节哈希,与文本指纹同一 64 位 hex 口�
   const gbkB = Buffer.from([0xD0, 0xE9])
   assert.equal(gbkA.toString('utf8'), gbkB.toString('utf8'), '前提:UTF-8 解码会丢信息')
   assert.notEqual(sha256HexBytes(gbkA), sha256HexBytes(gbkB))
+})
+
+// ── WP-21 / Q-03:版本告警单一实现 + 码点截断 ───────────────────────────────
+
+test('versionWarnLines:mismatch/build.changed/unverifiable 三种语义,逐字保留历史文案', () => {
+  // 默认口径(relay / api_contract / workflow_state):磁盘来源写 package.json
+  assert.deepEqual(versionWarnLines({
+    loaded: '0.1.2', disk: '0.1.1', error: '', mismatch: true, unverifiable: false,
+    build: { loaded: 'aaaa', disk: 'bbbb', changed: true },
+  }), [
+    '⚠️ 版本不一致:进程内 v0.1.2 ≠ 磁盘 package.json v0.1.1 —— 部署后没重启',
+    '⚠️ lib/ 源码已变但版本号没变:进程内仍是旧代码,重启 DSH 后生效',
+  ])
+
+  // api_contract / workflow_state 的历史文案是「磁盘 v」(不点名 package.json),用 diskSource='' 保住
+  assert.deepEqual(versionWarnLines({
+    loaded: '0.1.2', disk: '0.1.1', mismatch: true, unverifiable: false,
+  }, { diskSource: '' }), [
+    '⚠️ 版本不一致:进程内 v0.1.2 ≠ 磁盘 v0.1.1 —— 部署后没重启',
+  ])
+
+  // 自证失效
+  assert.deepEqual(versionWarnLines({
+    loaded: '0.1.2', disk: '', error: 'package.json 解析失败(x)', mismatch: false, unverifiable: true,
+  }), ['⚠️ 版本自证失效:package.json 解析失败(x)'])
+
+  // relay_spawn 的历史口径:build 用「—— 重启 DSH」,且不单独报自证失效
+  assert.deepEqual(versionWarnLines({
+    loaded: 'a', disk: 'b', error: 'e', mismatch: true, unverifiable: true, build: { changed: true },
+  }, { build: 'short', unverifiable: false }), [
+    '⚠️ 版本不一致:进程内 va ≠ 磁盘 package.json vb —— 部署后没重启',
+    '⚠️ lib/ 源码已变但版本号未变:进程内仍是旧代码 —— 重启 DSH',
+  ])
+
+  // 正常 / 缺字段 / null:不告警、不崩
+  assert.deepEqual(versionWarnLines({ loaded: '0.1.2', disk: '0.1.2', mismatch: false, unverifiable: false, build: { changed: false } }), [])
+  assert.deepEqual(versionWarnLines(undefined), [])
+  assert.deepEqual(versionWarnLines(null, { diskSource: '' }), [])
+})
+
+test('clipCodePoints:默认不劈 emoji;支持 suffix / totalText 标注', () => {
+  const emoji = '😀'.repeat(12)
+  assert.equal(clipCodePoints(emoji, 12), emoji, '未超限必须原样返回(不附加 suffix)')
+  assert.equal(clipCodePoints(`${emoji}x`, 12), emoji, '无 suffix 时只裁码点')
+  const out = clipCodePoints(`${emoji}x`, 12, { suffix: '…' })
+  assert.equal(out, `${emoji}…`)
+  assert.equal([...out].length, 13)
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out), false, '不得留下孤立高代理')
+  assert.equal(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), false, '不得留下孤立低代理')
+
+  // totalText:字符串模板 {total} 与函数两种形态;只在截断时追加,且在 suffix 之后
+  assert.equal(clipCodePoints('abcde', 3, { suffix: '…', totalText: '(共 {total} 字)' }), 'abc…(共 5 字)')
+  assert.equal(clipCodePoints('abcde', 3, { totalText: (n) => `(共 ${n} 字)` }), 'abc(共 5 字)')
+  assert.equal(clipCodePoints('abc', 3, { suffix: '…', totalText: '(共 {total} 字)' }), 'abc')
+
+  // 边界:空值 / 0 / 非字符串
+  assert.equal(clipCodePoints(undefined, 5), '')
+  assert.equal(clipCodePoints(null, 5, { suffix: '…' }), '', '空串未超限,不附加 suffix')
+  assert.equal(clipCodePoints('', 0, { suffix: '…' }), '')
+  assert.equal(clipCodePoints('abc', 0, { suffix: '…' }), '…')
+  assert.equal(clipCodePoints(12345, 2, { suffix: '…' }), '12…')
+})
+
+// ── WP-21 / §5.2:profile.kickoffRoles 兼容开关 ──────────────────────────────
+
+test('normalizeProfile:kickoffRoles 三档归一;非法值回落 coordinator 并保留 raw', () => {
+  const base = { roles: ['pm', 'be', 'qa'], coordinator: 'pm' }
+
+  // 缺省(内置档案口径):coordinator
+  assert.deepEqual(normalizeProfile('x', {}, base).kickoffRoles, { mode: 'coordinator', roles: ['pm'], raw: '' })
+  assert.deepEqual(normalizeProfile('x', { kickoffRoles: 'coordinator' }, base).kickoffRoles, { mode: 'coordinator', roles: ['pm'], raw: '' })
+  // 显式 'all':roles 为当前档案角色集
+  assert.deepEqual(normalizeProfile('x', { kickoffRoles: 'all' }, base).kickoffRoles, { mode: 'all', roles: ['pm', 'be', 'qa'], raw: '' })
+  // 角色数组:只保留本档案里的角色、去重保序
+  assert.deepEqual(normalizeProfile('x', { kickoffRoles: ['be', 'pm', 'be', 'unknown'] }, base).kickoffRoles, { mode: 'list', roles: ['be', 'pm'], raw: '' })
+
+  // 非法字符串 / 没有任何合法角色的数组 / 非法类型:回落 coordinator,raw 供告警
+  const bad = normalizeProfile('x', { kickoffRoles: 'everyone' }, base).kickoffRoles
+  assert.equal(bad.mode, 'coordinator')
+  assert.deepEqual(bad.roles, ['pm'])
+  assert.equal(bad.raw, 'everyone')
+  const badArr = normalizeProfile('x', { kickoffRoles: ['nope'] }, base).kickoffRoles
+  assert.equal(badArr.mode, 'coordinator')
+  assert.equal(badArr.raw, '["nope"]')
+  const badType = normalizeProfile('x', { kickoffRoles: { mode: 'nope' } }, base).kickoffRoles
+  assert.equal(badType.mode, 'coordinator')
+  assert.equal(badType.raw, '{"mode":"nope"}')
+
+  // 继承:base 里已经是归一对象时,自定义档不写 kickoffRoles 要能继承
+  const inherited = normalizeProfile('x', {}, {
+    roles: [{ id: 'pm' }, { id: 'be' }], coordinator: 'pm',
+    kickoffRoles: { mode: 'list', roles: ['be'], raw: '' },
+  })
+  assert.deepEqual(inherited.kickoffRoles, { mode: 'list', roles: ['be'], raw: '' })
+
+  // 幂等:归一对象再过一遍(relay kickoff 拿到的就是归一对象)不能把非法 raw 吞掉
+  const badNorm = normalizeProfile('x', { kickoffRoles: 'everyone' }, base).kickoffRoles
+  const again = normalizeKickoffRoles(badNorm, ['pm', 'be', 'qa'], 'pm')
+  assert.deepEqual(again, { mode: 'coordinator', roles: ['pm'], raw: 'everyone' })
+
+  // 内置档案(buildProfileTable)默认 coordinator
+  const table = buildProfileTable({}, {})
+  assert.equal(table.standard.kickoffRoles.mode, 'coordinator')
+  assert.deepEqual(table.standard.kickoffRoles.roles, ['pm'])
+  assert.equal(table.review.kickoffRoles.mode, 'coordinator')
+  assert.deepEqual(table.review.kickoffRoles.roles, ['arch'])
+
+  // profiles.json 自定义档同样走归一(kickoffRoles 不被 sanitizeUserProfiles 丢掉)
+  const customTable = buildProfileTable({ custom: { roles: ['pm', 'be'], kickoffRoles: 'all' } }, {})
+  assert.equal(customTable.custom.kickoffRoles.mode, 'all')
+  assert.deepEqual(customTable.custom.kickoffRoles.roles, ['pm', 'be'])
 })

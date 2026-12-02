@@ -1155,6 +1155,111 @@ test('D-6 kickoff 默认只派协调者;roles=["all"] 才一次派齐', async ()
   } finally { h2.cleanup() }
 })
 
+// ── §5.2 kickoffRoles:未传 roles 时按档案配置决定默认派谁 ──────────────────
+
+test('§5.2 kickoffRoles:all / 角色数组 / 非法值分别决定默认派发;显式 roles 仍以调用方为准', async () => {
+  const be = { id: 'be', label: '③ 后端', readonly: false, persona: 'be' }
+  const rolesWithBe = [...makeProfile().roles, be]
+
+  // ① kickoffRoles:'all' → 不传 roles 时派齐档案角色
+  const allCalls = []
+  const hall = build({
+    profile: makeProfile({ kickoffRoles: 'all' }),
+    spawn: (arg) => {
+      allCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(hall, { action: 'kickoff', goal: 'g' })
+    assert.equal(res.status, 'ok', res.note)
+    assert.deepEqual(allCalls.slice().sort(), ['arch', 'pm', 'qa'].sort())
+    assert.equal(res.rolesDefaulted, true, '未传 roles 才叫走默认')
+    assert.equal(res.kickoffRolesMode, 'all')
+    const text = render(hall, res)
+    assert.match(text, /kickoffRoles=all/)
+    assert.equal(/默认\*\*只派协调者\*\*/.test(text), false, '默认范围变了,不能仍渲染「只派协调者」')
+  } finally { hall.cleanup() }
+
+  // ② kickoffRoles:['pm','be'] → 默认列表,协调者已在列表里就不额外插队
+  const listCalls = []
+  const hlist = build({
+    profile: makeProfile({ roles: rolesWithBe, kickoffRoles: ['pm', 'be'] }),
+    spawn: (arg) => {
+      listCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(hlist, { action: 'kickoff', goal: 'g' })
+    assert.equal(res.status, 'ok')
+    assert.deepEqual(listCalls, ['pm', 'be'])
+    assert.equal(res.rolesDefaulted, true)
+    assert.equal(res.kickoffRolesMode, 'list')
+    assert.match(render(hlist, res), /kickoffRoles 列表/)
+  } finally { hlist.cleanup() }
+
+  // ③ 非法值 → 回落 coordinator(只派协调者),raw 留在回执里供告警
+  //    这里传的是 normalizeProfile 归一后的对象(真实链路),验证 raw 不会被第二跳吞掉
+  const badCalls = []
+  const hbad = build({
+    profile: makeProfile({ kickoffRoles: { mode: 'coordinator', roles: ['pm'], raw: 'everyone' } }),
+    spawn: (arg) => {
+      badCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(hbad, { action: 'kickoff', goal: 'g' })
+    assert.equal(res.status, 'ok')
+    assert.deepEqual(badCalls, ['pm'], '非法 kickoffRoles 必须回落 coordinator')
+    assert.equal(res.rolesDefaulted, true)
+    assert.equal(res.kickoffRolesMode, 'coordinator')
+    assert.equal(res.kickoffRolesInvalid, 'everyone')
+    assert.match(render(hbad, res), /kickoffRoles=everyone.*非法/)
+  } finally { hbad.cleanup() }
+
+  // ④ 显式 roles 仍优先于档案默认(哪怕档案写 all);rolesDefaulted=false
+  const explicitCalls = []
+  const hexp = build({
+    profile: makeProfile({ kickoffRoles: 'all' }),
+    spawn: (arg) => {
+      explicitCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(hexp, { action: 'kickoff', goal: 'g', roles: ['pm'] })
+    assert.equal(res.status, 'ok')
+    assert.deepEqual(explicitCalls, ['pm'])
+    assert.equal(res.rolesDefaulted, false)
+    assert.equal(res.kickoffRolesMode, undefined)
+  } finally { hexp.cleanup() }
+})
+
+
+// ── WP-21 / Q-03:relay 回执版本告警走单一实现,文案与历史逐字一致 ──────────
+
+test('relay 回执版本告警:精简/全量视图都保留历史文案(磁盘来源 package.json 与 build.changed)', () => {
+  const h = build()
+  try {
+    const versions = {
+      loaded: '0.1.2', disk: '0.1.1', error: '', mismatch: true, unverifiable: false,
+      build: { loaded: 'aaaa', disk: 'bbbb', changed: true },
+    }
+    const brief = render(h, { status: 'ok', brief: true, versions })
+    assert.match(brief, /⚠️ 版本不一致:进程内 v0\.1\.2 ≠ 磁盘 package\.json v0\.1\.1 —— 部署后没重启/)
+    assert.match(brief, /⚠️ lib\/ 源码已变但版本号没变:进程内仍是旧代码,重启 DSH 后生效/)
+
+    const full = render(h, { status: 'ok', version: '0.1.2', versions })
+    assert.match(full, /⚠️ 版本不一致:进程内 v0\.1\.2 ≠ 磁盘 package\.json v0\.1\.1 —— 部署后没重启/)
+    assert.match(full, /⚠️ lib\/ 源码已变但版本号没变:进程内仍是旧代码,重启 DSH 后生效/)
+
+    const unver = render(h, { status: 'ok', versions: { loaded: '0.1.2', disk: '', error: 'package.json 解析失败(x)', mismatch: false, unverifiable: true } })
+    assert.match(unver, /⚠️ 版本自证失效:package\.json 解析失败\(x\)/)
+  } finally { h.cleanup() }
+})
+
 
 test('status:inactive 不是下线,不释放不标 stale;cleanup 只清超时', async () => {
   const h = build()
