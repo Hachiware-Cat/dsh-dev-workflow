@@ -20,6 +20,7 @@ import assert from 'node:assert/strict'
 import { createRelayTool } from '../lib/relay-tool.js'
 import { createDelivery } from '../lib/delivery.js'
 import { makeTS, pruneUndefined } from '../lib/utils.js'
+import { goalDigest } from '../lib/requirement-cycle.js'
 
 const ROOT = 'F:/fake/project'
 
@@ -190,10 +191,12 @@ function build(opts = {}) {
     markActive: () => true,
     deactivate: () => true,
     isSuppressed: () => false,
-    evaluateRequirement: () => ({
-      state: 'confirmed', locked: false, doc: { chars: 0 }, approval: null,
-      digestWas: '', digestNow: '', restored: false, docClaim: false,
-    }),
+    evaluateRequirement: () => (typeof opts.requirement === 'function'
+      ? opts.requirement()
+      : (opts.requirement || {
+        state: 'confirmed', locked: false, doc: { chars: 0 }, approval: null,
+        digestWas: '', digestNow: '', restored: false, docClaim: false,
+      })),
     gatedRoles: () => [],
     stateFilePath: (p, name) => (name ? p.state.file.replace('.md', `-${name}.md`) : p.state.file),
     ledgerFilePath: (p) => p.state.ledger,
@@ -2637,6 +2640,169 @@ test('0.3.1 profile 切档清租约;切到同一档不清', async () => {
     assert.equal(h.slot.writeLease, null)
     assert.equal(res.writeLeaseReleased.role, 'be')
     assert.match(String(res.note), /已释放单写者租约 @be/)
+  } finally { h.cleanup() }
+})
+
+// ── 0.3.2 需求轮次:send 门 / kickoff 新轮 ───────────────────────────────────
+
+/** gated 生产角色 @be(不在档案默认角色里时补一个)。 */
+function profileWithBe(over = {}) {
+  const be = { id: 'be', label: '③ 后端开发', readonly: false, persona: 'be' }
+  return makeProfile(Object.assign({ roles: [...makeProfile().roles, be] }, over))
+}
+
+/** 已批准第 2 轮的项目槽(可选旧轮绑定)。 */
+function seedApprovedCycle(h, opts = {}) {
+  h.slot.requirementCycle = {
+    id: 2, goalDigest: 'g2', goalText: '需求B', startedAt: '2026-01-01 00:00:00',
+    approvedDigest: 'd2', approvedAt: '2026-01-01 00:00:00', approvedBy: 'user',
+  }
+  h.slot.requirement = { digest: 'd2', at: '2026-01-01 00:00:00', by: 'user', cycleId: 2, docPath: 'docs/workflow/项目经理.md' }
+  h.slot.roleAgents.be = {
+    role: 'be', agentId: opts.agentId || 'agent-be', memberName: 'be', channel: 'legacy', label: 'be',
+    readonly: false, cycleId: opts.cycleId === undefined ? 2 : opts.cycleId,
+  }
+}
+
+const APPROVED_REQ = {
+  state: 'approved', locked: false,
+  approval: { digest: 'd2', at: '2026-01-01 00:00:00', by: 'user', cycleId: 2 },
+  doc: { chars: 12, digest: 'd2' }, digestWas: 'd2', digestNow: 'd2', restored: false,
+}
+const UNREGISTERED_REQ = {
+  state: 'unregistered', locked: true, approval: null,
+  doc: { chars: 12, digest: 'd2' }, digestWas: '', digestNow: 'd2', restored: false,
+}
+
+test('0.3.2 send 门:当前轮未批准 → 主会话 bypass_required / 角色 requirement_pending,不投递', async () => {
+  const h = build({ profile: profileWithBe(), requirement: UNREGISTERED_REQ })
+  try {
+    seedTeamSlot(h)
+    h.slot.roleAgents.be = { role: 'be', agentId: 'agent-be', memberName: 'be', channel: 'legacy', readonly: false }
+    const denied = await call(h, { to: 'be', msg: '做新活' })
+    assert.equal(denied.status, 'bypass_required')
+    assert.equal(denied.requirement.state, 'unregistered')
+    assert.equal(denied.requirementCycle.id, 1)
+    assert.equal(denied.requirementCycle.approved, false)
+    assert.match(String(denied.note), /第1轮/)
+    assert.equal(h.subCalls.sendMessage.length, 0, '门拦在真正投递之前')
+    assert.equal(h.slot.ledger.filter((r) => r.to === 'be').length, 0, '不写台账')
+
+    const byRole = await call(h, { to: 'be', msg: '做新活' }, h.execFor('role-pm'))
+    assert.equal(byRole.status, 'requirement_pending')
+    assert.equal(byRole.from, 'pm')
+    assert.match(String(byRole.note), /角色不能 bypass/)
+    assert.equal(h.subCalls.sendMessage.length, 0)
+  } finally { h.cleanup() }
+})
+
+test('0.3.2 send 门:已批准但绑定属于旧轮 → requirement_stale,提示 relay_spawn 自动重绑', async () => {
+  const h = build({ profile: profileWithBe(), requirement: APPROVED_REQ })
+  try {
+    seedTeamSlot(h)
+    seedApprovedCycle(h, { cycleId: 1 })
+    const res = await call(h, { to: 'be', msg: '做新活' })
+    assert.equal(res.status, 'requirement_stale')
+    assert.equal(res.requirementCycle.approved, true)
+    assert.equal(res.requirementCycle.id, 2)
+    assert.equal(res.requirementCycle.bindingCycle, 1)
+    assert.match(String(res.cycleReboundHint), /relay_spawn role=be/)
+    assert.match(String(res.cycleReboundHint), /第2轮/)
+    assert.equal(h.subCalls.sendMessage.length, 0)
+
+    // 角色不能 bypass:同样 requirement_stale
+    const byRole = await call(h, { to: 'be', msg: '做新活', bypass: true }, h.execFor('role-pm'))
+    assert.equal(byRole.status, 'requirement_stale', '角色传 bypass 也不放行')
+    assert.equal(byRole.bypassed, undefined)
+    assert.equal(h.subCalls.sendMessage.length, 0)
+  } finally { h.cleanup() }
+})
+
+test('0.3.2 send 门:主会话 bypass=true 可放行(未批准/旧绑定均适用,回执红字留痕)', async () => {
+  const h = build({ profile: profileWithBe(), requirement: UNREGISTERED_REQ })
+  try {
+    seedTeamSlot(h)
+    h.slot.roleAgents.be = { role: 'be', agentId: 'agent-be', memberName: 'be', channel: 'legacy', readonly: false }
+    const res = await call(h, { to: 'be', msg: '做新活', bypass: true })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.bypassed, true)
+    assert.match(String(res.bypassNote), /第1轮.*bypass=true/)
+    assert.equal(res.delivery.ok, true)
+    assert.equal(h.subCalls.sendMessage.length, 1)
+  } finally { h.cleanup() }
+
+  const h2 = build({ profile: profileWithBe(), requirement: APPROVED_REQ })
+  try {
+    seedTeamSlot(h2)
+    seedApprovedCycle(h2, { cycleId: 1 })
+    const res = await call(h2, { to: 'be', msg: '做新活', bypass: true })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.bypassed, true)
+    assert.match(String(res.bypassNote), /第2轮/)
+    assert.equal(h2.subCalls.sendMessage.length, 1)
+  } finally { h2.cleanup() }
+})
+
+test('0.3.2 send 门:目标 @pm/@arch/@qa/主会话 不受影响(未批准也照常投递)', async () => {
+  const h = build({ profile: profileWithBe(), requirement: UNREGISTERED_REQ })
+  try {
+    seedTeamSlot(h)
+    for (const to of ['arch', 'qa']) {
+      const r = await call(h, { to, msg: `找 ${to}` })
+      assert.equal(r.status, 'ok', `@${to} 不在需求门对象内`)
+      assert.equal(r.requirement, undefined)
+      assert.equal(r.requirementCycle, undefined)
+    }
+    const pm = await call(h, { action: 'send', to: 'pm', msg: '找 pm' })
+    assert.equal(pm.status, 'ok')
+    assert.equal(h.subCalls.sendMessage.length, 3, 'arch/qa/pm 三条都真实投递')
+    assert.ok(pm.delivery)
+  } finally { h.cleanup() }
+})
+
+test('0.3.2 kickoff:goal 指纹变化才开新轮并清旧批准;同 goal/空 goal 不新开', async () => {
+  const spawnCalls = []
+  const h = build({
+    profile: makeProfile({ kickoffRoles: 'coordinator' }),
+    spawn: (arg) => {
+      spawnCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const first = await call(h, { action: 'kickoff', goal: '需求A' })
+    assert.equal(first.status, 'ok')
+    assert.deepEqual(first.requirementCycle, { id: 1, changed: true, goalDigest: goalDigest('需求A') })
+    assert.equal(h.slot.requirementCycle.id, 1)
+    assert.equal(h.slot.requirementCycle.goalDigest, goalDigest('需求A'))
+
+    // 预置第 1 轮批准
+    h.slot.requirement = { digest: 'apA', at: '2026-01-01 00:00:00', by: 'user', cycleId: 1 }
+    h.slot.requirementCycle = Object.assign({}, h.slot.requirementCycle, {
+      approvedDigest: 'apA', approvedAt: '2026-01-01 00:00:00', approvedBy: 'user',
+    })
+
+    // 同一个 goal(空白写法不同)→ 不新开,批准保留
+    const retry = await call(h, { action: 'kickoff', goal: '  需求A ' })
+    assert.equal(retry.requirementCycle, undefined)
+    assert.equal(h.slot.requirementCycle.id, 1)
+    assert.equal(h.slot.requirement.digest, 'apA', '同 goal 不打断/不作废旧批准')
+
+    // 新 goal → 第 2 轮,旧批准作废
+    const second = await call(h, { action: 'kickoff', goal: '需求B' })
+    assert.equal(second.status, 'ok')
+    assert.equal(second.requirementCycle.id, 2)
+    assert.equal(second.requirementCycle.changed, true)
+    assert.equal(second.requirementCycle.goalDigest, goalDigest('需求B'))
+    assert.equal(h.slot.requirement, null, '新轮必须清空旧批准')
+    assert.equal(h.slot.requirementCycle.id, 2)
+    assert.equal(h.slot.requirementCycle.approvedDigest, '')
+
+    // 空 goal → 不新开
+    const empty = await call(h, { action: 'kickoff' })
+    assert.equal(empty.requirementCycle, undefined)
+    assert.equal(h.slot.requirementCycle.id, 2)
+    assert.match(String(second.note), /需求轮次:第2轮/)
   } finally { h.cleanup() }
 })
 

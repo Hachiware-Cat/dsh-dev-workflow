@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.2 (2026-12-04) — 需求轮次:同一会话每次新需求都重新确认
+
+### 破坏性变更
+
+- **每轮需求(D-27)**:`relay action=kickoff goal=…` 的 goal 指纹(trim + 折叠空白)与当前轮不同 → 新轮(id+1),清空本轮批准;同 goal 重试/补派不新开,空 goal 不新开。`requirementHistory` 保留旧批准。
+- **门对 spawn 与 send 都生效**:当前轮未批准时,生产角色(@be/@fe 等)即使以前入场/已绑定也被拦;`enteredRoles/bound` 免检删除。主会话 `bypass=true` 红字放行,角色不可。
+- **send 新错误态**:未批准当前轮 → `bypass_required`(主会话)/`requirement_pending`(角色);已批准但绑定属旧轮 → `requirement_stale`(提示先 `relay_spawn` 自动重绑);拦下时不投递/不写台账/不动等待图。
+- **旧角色自动重绑**:新轮批准后,`relay_spawn` 发现绑定 `cycleId !== 当前轮` → interrupt 旧会话并按当前轮重派(回执 `cycleRebound/cycleReboundFrom/cycleReboundAgent/cycleInterrupted`),无需 `force`;同轮已批准且存活仍回 `exists`。
+
+### 数据/接口
+
+- 槽新增 `requirementCycle={id,goalDigest,goalText,startedAt,approvedDigest,approvedAt,approvedBy}`;`slot.requirement.cycleId`、`roleAgents[role].cycleId`;旧数据缺省按第 1 轮兼容(旧批准不误作废)。
+- `approve`/`save requirementApproval` 回执带 `cycle`;`kickoff` 新轮回执带 `requirementCycle`;`status` 显示需求轮次与批准状态。
+- `relay` action 数量不变(15 业务 + help = 16)。
+
+### 测试与门禁
+
+- 全量 **559/559**;`measure-tokens`:active **7911 B / 8192 B(96.6%)**、技能 5394 B、脚手架 3139 token。
+- `preflight`(契约/Token/快照/路线/文档/链接)全绿;本地 commit/tag,未推送。
+- 行为收紧:同一项目第二次需求未确认前,旧 @be/@fe 不能接新活;确认后自动重绑。
+
 ## 0.3.1 (2026-12-02) — 写隔离 L0 + L1 + 单写者租约
 
 ### 新能力

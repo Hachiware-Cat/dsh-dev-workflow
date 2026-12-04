@@ -760,3 +760,114 @@ test('0.3.1 enforce 只改写冲突默认值:blockedBy 仍按 D-11 默认只警�
   assert.equal(h.calls.startActivation.length, 1)
 })
 
+// ── 0.3.2 需求轮次:未批准当前轮时旧角色也不能接活;批准后旧绑定自动重绑 ──────
+
+test('0.3.2 需求轮次:第 2 轮未批准时,已绑定/已入场的 @be 也拦(不再 entered/bound 免检)', async () => {
+  const requirement = {
+    state: 'unregistered', locked: true, doc: { chars: 10, digest: 'd2' },
+    approval: null, digestWas: '', digestNow: 'd2',
+  }
+  const slot = {
+    requirementCycle: { id: 2, goalDigest: 'g2', goalText: '新需求', startedAt: 'T2' },
+    requirement: null,
+    roleAgents: { be: { role: 'be', agentId: 'child-1', memberName: 'be-live', at: 'T', readonly: false, cycleId: 1 } },
+    enteredRoles: { be: 'T' },
+  }
+  const h = makeEnv({ requirement, slot })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: '接新活' }, exec: h.exec })
+  assert.equal(res.status, 'bypass_required', '已绑定的旧角色在未批准的第 2 轮同样被拦')
+  assert.equal(res.requirement.cycleId, 2)
+  assert.match(String(res.note), /第2轮/)
+  assert.equal(h.calls.startActivation.length, 0, '拦截必须发生在 startActivation 之前')
+
+  const h2 = makeEnv({ requirement, slot, callerRole: 'pm' })
+  h2.rt.isRuntimeRoot = () => false
+  h2.rt.roles.callerReadonly = () => ({ readonly: false, role: 'pm', root: ROOT, readonlyBasis: 'binding' })
+  const byRole = await h2.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: { agent: { id: 'role-pm', session: {} } } })
+  assert.equal(byRole.status, 'deferred')
+  assert.equal(byRole.requirement.state, 'unregistered')
+  assert.equal(byRole.requirement.cycleId, 2)
+  // 角色不能 bypass:传了也只当没传
+  const roleBypass = await h2.api.spawnRole({ a: { role: 'be', prompt: 'x', bypass: true }, exec: { agent: { id: 'role-pm', session: {} } } })
+  assert.equal(roleBypass.status, 'deferred', '角色子会话不能 bypass 需求门')
+})
+
+test('0.3.2 需求轮次:门判 approved 但批准属于旧轮 → cycle_changed,主会话仍要 bypass', async () => {
+  const h = makeEnv({
+    requirement: {
+      state: 'approved', locked: false, approval: { digest: 'd1', at: 'T1', by: 'user', cycleId: 1 },
+      doc: { chars: 10, digest: 'd2' }, digestWas: 'd1', digestNow: 'd2', restored: false,
+    },
+    slot: {
+      requirementCycle: { id: 2, goalDigest: 'g2', goalText: '新需求', startedAt: 'T2' },
+      requirement: { digest: 'd1', at: 'T1', by: 'user', cycleId: 1 },
+    },
+  })
+  const denied = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
+  assert.equal(denied.status, 'bypass_required')
+  assert.equal(denied.requirement.state, 'cycle_changed')
+  assert.equal(denied.cycleChanged, true)
+  assert.equal(denied.digestWas, 'd1')
+  assert.equal(denied.digestNow, 'd2')
+  assert.match(String(denied.note), /旧轮|上一轮|第2轮/)
+
+  const bypassed = await h.api.spawnRole({ a: { role: 'be', prompt: 'x', bypass: true }, exec: h.exec })
+  assert.equal(bypassed.status, 'spawned')
+  assert.equal(bypassed.bypassed, true)
+  assert.match(String(bypassed.bypassNote), /第2轮/)
+  assert.ok(h.calls.ledgers.some((r) => /未确认即派活/.test(r.status) && /第2轮/.test(String(r.note))))
+})
+
+test('0.3.2 需求轮次:批准当前轮后 spawn 旧绑定 → 自动 interrupt 并重绑(无需 force)', async () => {
+  const h = makeEnv({
+    requirement: {
+      state: 'approved', locked: false, approval: { digest: 'd2', at: 'T', by: 'user', cycleId: 2 },
+      doc: { chars: 10, digest: 'd2' }, digestWas: 'd2', digestNow: 'd2', restored: false,
+    },
+    slot: {
+      requirementCycle: { id: 2, goalDigest: 'g2', goalText: '需求B', startedAt: 'T2', approvedDigest: 'd2', approvedAt: 'T', approvedBy: 'user' },
+      requirement: { digest: 'd2', at: 'T', by: 'user', cycleId: 2 },
+      roleAgents: { be: { role: 'be', agentId: 'old-child', memberName: 'be-old', at: 'T', readonly: false, cycleId: 1 } },
+      enteredRoles: { be: 'T' },
+    },
+    rtOver: {
+      agentsSvc: () => ({ get: (id) => ({ id }) }),
+      agentOf: (id) => ({ id }),
+    },
+  })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: '做新需求' }, exec: h.exec })
+  assert.equal(res.status, 'spawned')
+  assert.equal(res.cycle, 2)
+  assert.equal(res.bindingCycle, 1)
+  assert.equal(res.cycleRebound, true, '旧轮绑定视为需要重绑')
+  assert.equal(res.cycleReboundFrom, 1)
+  assert.equal(res.cycleReboundAgent, 'old-child')
+  assert.equal(res.forceInterrupted, 'old-child')
+  assert.equal(h.calls.interrupt.length, 1)
+  assert.equal(h.calls.interrupt[0][0], 'old-child')
+  assert.match(String(res.note), /自动重绑/)
+  assert.equal(h.slot.roleAgents.be.agentId, 'child-1')
+  assert.equal(h.slot.roleAgents.be.cycleId, 2, '新绑定写入当前轮')
+})
+
+test('0.3.2 需求轮次:当前轮已批准 + 绑定当前轮 + 存活 → exists(幂等)', async () => {
+  const h = makeEnv({
+    requirement: {
+      state: 'approved', locked: false, approval: { digest: 'd2', at: 'T', by: 'user', cycleId: 2 },
+      doc: { chars: 10, digest: 'd2' }, digestWas: 'd2', digestNow: 'd2', restored: false,
+    },
+    slot: {
+      requirementCycle: { id: 2, goalDigest: 'g2', goalText: '需求B', startedAt: 'T2', approvedDigest: 'd2', approvedAt: 'T', approvedBy: 'user' },
+      requirement: { digest: 'd2', at: 'T', by: 'user', cycleId: 2 },
+      roleAgents: { be: { role: 'be', agentId: 'child-1', memberName: 'be-live', at: 'T', readonly: false, cycleId: 2 } },
+    },
+  })
+  const res = await h.api.spawnRole({ a: { role: 'be', prompt: 'x' }, exec: h.exec })
+  assert.equal(res.status, 'exists')
+  assert.equal(res.agentId, 'child-1')
+  assert.equal(res.cycle, 2)
+  assert.equal(res.bindingCycle, 2)
+  assert.equal(h.calls.startActivation.length, 0)
+  assert.equal(h.calls.interrupt.length, 0)
+})
+

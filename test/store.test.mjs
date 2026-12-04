@@ -32,6 +32,7 @@ import {
   STATE_VERSION,
 } from '../lib/constants.js'
 import { makeTS } from '../lib/utils.js'
+import { ensureRequirementCycle } from '../lib/requirement-cycle.js'
 
 const TMP_DIRS = []
 /** 临时目录一律登记,整套测试结束后统一清理(T-03:此前 18 次 mkdtemp 全部泄漏)。 */
@@ -1333,6 +1334,87 @@ test('0.3.1 writeLease 合并:取 expiresAt 较晚者;释放(null)不被旧租�
   // 新进程重载后保持 null
   const C = make(dir, 'C'); C.load()
   assert.equal(C.state.projects['r:/p'].writeLease, null)
+})
+
+// ── 0.3.2 需求轮次(slot.requirementCycle)──────────────────────────────────
+
+test('0.3.2 requirementCycle:newSlot 默认第 1 轮;旧槽静默归一;旧 requirement 按 legacy 填 approved*', () => {
+  const fresh = newSlot()
+  assert.equal(fresh.requirementCycle.id, 1)
+  assert.equal(fresh.requirementCycle.goalDigest, '')
+  assert.equal(fresh.requirementCycle.approvedDigest, '')
+
+  // 旧槽没有该字段是兼容,不是形状异常
+  const old = normalizeSlot({ project: 'R' })
+  assert.equal(old.slot.requirementCycle.id, 1)
+  assert.equal(old.fixups.indexOf('requirementCycle'), -1)
+
+  // 旧槽有 requirement(升级前登记)→ approved* 按第 1 轮 legacy 填充
+  const legacy = normalizeSlot({
+    project: 'R',
+    requirement: { digest: 'abc', at: '2026-01-01 00:00:00', by: 'user' },
+  })
+  assert.equal(legacy.slot.requirementCycle.id, 1)
+  assert.equal(legacy.slot.requirementCycle.approvedDigest, 'abc')
+  assert.equal(legacy.slot.requirementCycle.approvedAt, '2026-01-01 00:00:00')
+  assert.equal(legacy.slot.requirementCycle.approvedBy, 'user')
+
+  // 非法形状 → 复位第 1 轮 + fixup(不崩)
+  for (const bad of ['nope', 42, []]) {
+    const r = normalizeSlot({ project: 'R', requirementCycle: bad })
+    assert.equal(r.slot.requirementCycle.id, 1, JSON.stringify(bad))
+    assert.ok(r.fixups.includes('requirementCycle'), JSON.stringify(bad))
+  }
+
+  // 合法形状透传;重复归一幂等
+  const valid = normalizeSlot({
+    project: 'R',
+    requirementCycle: {
+      id: 2, goalDigest: 'g2', goalText: '需求 B', startedAt: '2026-01-02 00:00:00',
+      approvedDigest: 'd2', approvedAt: '2026-01-02 00:00:00', approvedBy: 'user',
+    },
+  })
+  assert.equal(valid.slot.requirementCycle.id, 2)
+  assert.deepEqual(normalizeSlot(valid.slot).slot.requirementCycle, valid.slot.requirementCycle)
+})
+
+test('0.3.2 requirementCycle 合并:id 大者胜出;新轮清空的旧批准不被旧快照复活', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
+  const sa = A.slotOf('r:/p', 'standard')
+  sa.requirementCycle = {
+    id: 1, goalDigest: 'g1', goalText: '需求A', startedAt: '2026-01-01 00:00:00',
+    approvedDigest: 'd1', approvedAt: '2026-01-01 00:00:00', approvedBy: 'user',
+  }
+  sa.requirement = { digest: 'd1', at: '2026-01-01 00:00:00', by: 'user', cycleId: 1 }
+  assert.equal(A.save(), true)
+
+  // B 在 A 开新轮之前加载:内存里仍是第 1 轮 + 旧批准
+  const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
+  assert.equal(B.state.projects['r:/p'].requirementCycle.id, 1)
+  assert.equal(B.state.projects['r:/p'].requirement.digest, 'd1')
+
+  // A 的内存里推进到第 2 轮(清批准)并落盘
+  const sa2 = A.slotOf('r:/p', 'standard')
+  const changed = ensureRequirementCycle(sa2, '需求B', '2026-01-02 00:00:00')
+  assert.equal(changed.changed, true)
+  assert.equal(changed.id, 2)
+  assert.equal(sa2.requirement, null)
+  assert.equal(A.save(), true)
+
+  // B 拿着旧快照再保存:合并必须收下 id 更大的第 2 轮,不能复活旧批准
+  const sb = B.slotOf('r:/p', 'standard')
+  B.pushLedger(sb, { from: 'pm', to: 'be', status: 'ok', summary: 'B row' })
+  assert.equal(B.save(), true)
+  const merged = readDisk(dir).projects['r:/p']
+  assert.equal(merged.requirementCycle.id, 2, 'id 大者胜出')
+  assert.equal(merged.requirementCycle.goalText, '需求B')
+  assert.equal(merged.requirement, null, '新轮清空的批准不得被旧快照复活')
+
+  // 新进程重载后仍是第 2 轮
+  const C = make(dir, 'C'); C.load()
+  assert.equal(C.state.projects['r:/p'].requirementCycle.id, 2)
+  assert.equal(C.state.projects['r:/p'].requirement, null)
 })
 
 

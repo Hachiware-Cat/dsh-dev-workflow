@@ -2,7 +2,7 @@
 
 > 本册覆盖：**装与生效**（两条安装路线、文件位置、生效规则、宿主标准预设同步）、**10 分钟上手**、**kickoff/profile/需求门/开工检查** —— 新用户必需的路径。
 > 工具/参数/阈值等细节看 [reference.md](./reference.md)；回执报错看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.3.1。
+> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.3.2。
 
 ## 一、这是什么
 
@@ -11,7 +11,7 @@
 | 概念 | 关键点 |
 |---|---|
 | **激活门**（四种来源，优先级见 reference） | 都不满足→状态类工具 `inactive`、24 技能隐身；`relay` 不受限 |
-| **需求确认门** | 登记 `requirementApproval` 钉需求文档**原始字节** SHA256；未登记/已漂移→生产角色首次入场被拦；只收主会话；`.active` 的 `approval=skip` 是用户逃生阀（见 reference 的「需求确认门」） |
+| **需求确认门** | 登记 `requirementApproval` 钉需求文档**原始字节** SHA256；未登记/已漂移→生产角色 spawn/send 被拦（每轮需求）；只收主会话；`.active` 的 `approval=skip` 是用户逃生阀（见 reference 的「需求确认门」） |
 | **profile（档案）** | 纯数据（角色集+persona/只读/模型+relay 规则+状态文件路径）；可切、按项目记忆、免重启 |
 | **角色会话** | `relay_spawn` 经 `subagents.startActivation` 派进**同一棵 subagent 树**（cwd=项目根；人格随开场指令注入）；Agent Teams 只是任务板 |
 | **等待/熔断/仲裁** | 单等待位；每对角色每项目默认 10 分钟 **8 次**（`review` 12 次，可配）；超限/死锁进仲裁队列（节流，不是惩罚） |
@@ -76,7 +76,7 @@ node install.mjs --skip-copy        # 只写组合层,不重铺包文件
 | `.active`、项目文档、`SKILL.md` 正文 | 立刻（正文读文件） |
 | `SKILL.md` 的 `description`/`name` | 约 2 秒内（mtime 指纹刷缓存） |
 
-**确认装成**：status 首屏 `插件:dsh-dev-workflow v0.3.1(本进程已加载)`——版本来自源码常量（`lib/constants.js` 的 `VERSION` 与 `package.json` 一致），只证明**本进程**加载过这个包；磁盘 `package.json` 版本不一致时回执告警 `versions.mismatch`，换过 `lib/` 代码后要自己重启确认（另带 `versions.build.changed`：只改 `lib/` 不升版本也会提示"源码已变，重启 DSH"）。同屏 `通道:subagent 树(…直投…失败回落调度者代投)`、`subagent 树:N 个成员`、`任务板:`；`verbose=true` 另有「本项目子会话名」。宿主 ready 日志同样只有 `通道=subagent-direct(同树直投;失败回落调度者代投)` 或 `unavailable(subagents 服务缺失)`（apply 时刻采样）。
+**确认装成**：status 首屏 `插件:dsh-dev-workflow v0.3.2(本进程已加载)`——版本来自源码常量（`lib/constants.js` 的 `VERSION` 与 `package.json` 一致），只证明**本进程**加载过这个包；磁盘 `package.json` 版本不一致时回执告警 `versions.mismatch`，换过 `lib/` 代码后要自己重启确认（另带 `versions.build.changed`：只改 `lib/` 不升版本也会提示"源码已变，重启 DSH"）。同屏 `通道:subagent 树(…直投…失败回落调度者代投)`、`subagent 树:N 个成员`、`任务板:`；`verbose=true` 另有「本项目子会话名」。宿主 ready 日志同样只有 `通道=subagent-direct(同树直投;失败回落调度者代投)` 或 `unavailable(subagents 服务缺失)`（apply 时刻采样）。
 
 ### 2.4 与宿主标准预设的同步（DSH 升级后必做）
 

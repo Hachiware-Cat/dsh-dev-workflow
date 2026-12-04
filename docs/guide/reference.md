@@ -1,8 +1,8 @@
-# 工具参考与约束（dsh-dev-workflow 0.3.1）
+# 工具参考与约束（dsh-dev-workflow 0.3.2）
 
 > 本册是完整手册的「参考」分册：**4 个工具面的 action/参数/回执与错误码、随包技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界**。
 > 第一次装、第一次跑看 [getting-started.md](./getting-started.md)；回执报错先看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.3.1**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
+> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.3.2**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
 
 ## 一、工具面总览（4 个）
 
@@ -26,7 +26,7 @@
 | `engine` | **自动引擎(默认关)**：`engineState=status`(只读)/`on`(启用,需 `.active engine=on` 且档案 `engine!==false`)/`off`/`halt`(急停)/`step`(推进一轮)。on/off/halt/step 仅协调者/主会话;遇 D-7 需求门置 `paused_on_requirement_gate` 并停,等待用户确认 + `workflow_state action=approve` 后再 `step`;引擎永不调用 approve/bypass;每 step ≤3 动作、≤2 spawn,连续 2 次失败 halt |
 | **`kickoff`** | 一句话开工：确保激活→按档案 `kickoffRoles`（默认只协调者）→插件直写初始 `流程状态.md`（失败才回全文）；`roles=["all"]` 或显式列表才一次派齐 |
 | `help` | **一页示例**：15 个业务 action 各一行，不解析项目根/档案/激活门；任何状态可用 |
-| `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）、写隔离 `writeIsolation:{mode,lease}`；不释放/不落盘；`verbose=true` 出全量 |
+| `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）、写隔离 `writeIsolation:{mode,lease}`、需求轮次 `requirementCycle`；不释放/不落盘；`verbose=true` 出全量 |
 | `profile` | 查当前档案+可用；带 `profile=<id>` 则切换。**有旧角色/等待/熔断桶时必须 `confirm=true` 才执行**（解绑旧角色、释放等待、清熔断桶、interrupt 旧会话；不回退）；切档后主动失效技能目录缓存 |
 | `ledger` | **插件直写**台账全文（失败才回全文；传 `sinceSeq` 的增量视图落盘失败时**不回**全文）；带 `sinceSeq=<上次 lastSeq>` 只是**增量显示**，落盘仍全量 |
 | `release` | 释放某角色等待（`from=<角色>`，可带 `@`） |
@@ -56,8 +56,8 @@ relay action=kickoff goal="…" roles=["all"] bypass=true  # 需求未确认时�
 
 - **默认派谁（0.1.2 起可配）**：不传 `roles` 时按**档案的 `kickoffRoles`** 决定 —— 内置默认 `'coordinator'`（只派 `@pm`，不会再把 @be/@fe 在需求/架构之前放出来）；可配 `'all'`（一次派齐）或角色数组（如 `["pm","be"]`，只保留本档真实角色）；显式 `roles` 优先，`roles=["all"]` 语义不变。回执 `rolesDefaulted:true` + `kickoffRolesMode`；非法值回落 `coordinator` 并回 `kickoffRolesInvalid` 告警。
 - **幂等**：已登记跳过（`skipped`）；回执列 `spawned/skipped/failed/deferred`；**协调者必派**，自动补上 `coordinatorAdded=true`。**没有任何角色成功**（全失败 `failed` / 全被门拦 `deferred`）时顶层 `status=failed|deferred`，且**不激活、不清归档、不写初始文档、不落盘**。
-- **D-1 未确认即派活必须显式放行**：主会话派未确认的生产角色默认回 `bypass_required`（不是失败）；传 `bypass=true` 才派，并在回执 `bypassed/bypassNote`、台账「⚠️ 未确认即派活」两处红字留痕；角色子会话发起仍被门拦（`deferred`）。
-- **`deferred` 不是失败**：受约束=非协调者/非只读/非 `@arch`；档案 `awaitRequirement: true|false` 逐角色覆盖；已入场过的不再被拦。
+- **D-1 未确认即派活必须显式放行**:每轮需求未批准时,主会话派生产角色默认回 `bypass_required`;传 `bypass=true` 才派,并在回执 `bypassed/bypassNote`、台账「⚠️ 未确认即派活」两处红字留痕;角色子会话发起仍被门拦(`deferred`/`requirement_pending`)。
+- **`deferred` 不是失败**:受约束=非协调者、非只读、非 `@arch`;档案 `awaitRequirement: true|false` 逐角色覆盖;**不再有"已入场免检"**,以当前需求轮次是否批准为准。
 - **权限**：`kickoff`/`relay_spawn` 本身仅协调者/主会话可调；普通角色缺人先 `relay action=send to=<协调者>`（否则 `kickoff_denied`/`spawn_denied`）。
 - `force=true` 对已登记角色是**真换人**：先 `interrupt` 旧会话再派（`forceInterrupted`）；`force`/`profile` 仅**协调者/主会话**，否则 `force_denied`/`profile_denied`。kickoff 只透传 `force`/`provider`；`persona`/`model`/`readonly` 走档案。已有 `流程状态.md` 不覆盖（回 `existingState`）；`.active` 写 `off` 时拒绝（`status: inactive`）；项目根与调度者 cwd 不同时开场白补「【项目根】…带 `root=`」。
 
@@ -110,7 +110,7 @@ relay action=kickoff goal="…" roles=["all"] bypass=true  # 需求未确认时�
 
 ### 3.2 回执
 
-成功回执：`status:"spawned"`、`transport:"subagent"`、`agentId`、`subagentName`、`parentId`、`taskBoard{enabled,taskId,assigned,error}`、`personaMode`/`envNotesMode:"prompt"`、`readonlyBasis`、`nameFallback`（名字被占时的回退）、`forceInterrupted`、`agentOptionsApplied`/`agentOptionsUnsupported`；`preflight{blockedByPending,writeScopeConflicts,blockedByUnavailable,writeScopeUnavailable}` 与 `reboundFrom`（旧绑定失联自动重绑）按需出现；只读角色另有 `readonlyRestriction`/`readonlyDenied`/`readonlySpawnDenied`/`derivedGuard`/`readonlyInstall`（=`immediate`/`deferred`）。F-02：主会话派未确认生产角色→`bypassed: true`+`bypassNote`；其他角色无此出路（`deferred`/`spawn_denied`）。
+成功回执：`status:"spawned"`、`transport:"subagent"`、`agentId`、`subagentName`、`parentId`、`taskBoard{enabled,taskId,assigned,error}`、`personaMode`/`envNotesMode:"prompt"`、`readonlyBasis`、`nameFallback`（名字被占时的回退）、`forceInterrupted`、`agentOptionsApplied`/`agentOptionsUnsupported`；`preflight{blockedByPending,writeScopeConflicts,blockedByUnavailable,writeScopeUnavailable}`、`reboundFrom`（旧绑定失联自动重绑）、`cycleRebound/cycleReboundFrom/cycleReboundAgent`（需求新轮自动重绑）按需出现；只读角色另有 `readonlyRestriction`/`readonlyDenied`/`readonlySpawnDenied`/`derivedGuard`/`readonlyInstall`（=`immediate`/`deferred`）。F-02：主会话派未确认生产角色→`bypassed: true`+`bypassNote`；其他角色无此出路（`deferred`/`spawn_denied`）。
 
 非成功态：`role_not_in_profile`、`readonly_denied`、`spawn_denied`、`profile_denied`、`force_denied`、`deferred`（需求门，**不是失败**）、`blocked`/`write_scope_conflict`（依赖/写作用域，`enforce=true` 才出现）、`exists`（已登记且 agent 仍存活；要重派传 `force=true`）、`unavailable`（缺 `startActivation`/provider）、`error`（派出失败，带 `tried` 名字尝试记录）。**任务板建任务/分配失败只记 `taskBoard.error`，不影响派角色**；Team 未启用时 `taskBoard.enabled:false` 并给原因（插件不替你开启）。
 
@@ -120,7 +120,7 @@ relay action=kickoff goal="…" roles=["all"] bypass=true  # 需求未确认时�
 
 | action | 作用 |
 |---|---|
-| `status` | **项目面**（不再是"开工第一步"）：是否激活、profile、阶段 marker、进度、未完成待办、台账行数；带 `persistCheck` 对账、`gateWarn` 告警、`health{store,profiles,team,skills}` 健康段与「角色技能」提示 |
+| `status` | **项目面**（不再是"开工第一步"）：是否激活、profile、阶段 marker、进度、未完成待办、台账行数、需求轮次；带 `persistCheck` 对账、`gateWarn` 告警、`health{store,profiles,team,skills}` 健康段与「角色技能」提示 |
 | `load` | 跨会话续跑：读回进度/产出/待办/契约台账/遗留风险。**默认只回小节**；`full=true` 才回全文摘要 `summary`（`summaryElided`/`summaryTotal` 同出） |
 | `save` | 渲染新全文（增量合并）并**插件直写**（`status: written`/`written:true`）；失败才回正文 `documentText` + `writeError` 交会话 `write`；回执带 `documentSha256`/`bytes`；`phase=pm\|arch\|be\|fe\|qa\|done` 写机器可读阶段。失败回落正文 > **8000 字符**时默认只回摘要 + 写盘指令，`full=true` 才回全文 |
 | `approve` | **独立审批入口（D-7）**：登记「用户已确认需求最终稿」。默认要求 `ask_user_question` 证据；无证据回 `evidence_required`，确需自证传 `selfCertified=true`（红字）；`track` 档无证据放行但标红；只有主会话能调 |
@@ -265,8 +265,9 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 - 配置 `requirementApproval: "enforce"（缺省）|"track"|"off"`；认不出的值按 `enforce` 并在状态面点名。
 - **指纹漂移即作废**：需求文档改一版，上一句"用户已确认"自动失效，门重关。指纹按**原始字节**归一（GBK 文档改内容也会漂移；读不出单列 `doc_unreadable`，不当作已确认）。
-- **钥匙只在人手里**：只收主会话；角色子会话→`rejected/delegated_caller`。主会话亲手派未确认生产角色=放行+回执一行+台账一笔「未确认即派活」。
-- **不拦的四种情形**：① 门没锁（已登记且未漂移/`.active` 放 `skip`/`track`|`off`）；② 角色不受约束（协调者/只读/`@arch`）；③ 该角色已在本项目**本轮**入场过；④ `relay_spawn` 且调用者是主会话（放行但留痕）。
+- **每轮需求(D-27)**：`kickoff goal=` 指纹(trim+折叠空白)变化 → 新一轮(id+1)，清空本轮批准；同 goal 重试/补派不新开，空 goal 不新开。`slot.requirementCycle` 记 id/goal/批准；`slot.requirement.cycleId`、`roleAgents[role].cycleId` 绑定轮次。旧数据缺省按第 1 轮兼容。
+- **钥匙只在人手里**：只收主会话；角色子会话→`rejected/delegated_caller`。主会话亲手派/发未确认生产角色=放行+回执一行+台账一笔「未确认即派活」。
+- **不拦的情形**：① 门没锁（当前轮已登记且文档未漂移 / `.active` 放 `skip` / `track`|`off`）；② 角色不受约束（协调者/只读/`@arch`）；③ 主会话显式 `bypass=true`（放行但留痕）。**不再有"已入场过/已绑定免检"**；当前轮未批准时,生产角色的 spawn 与 send 都拦。
 
 **四条出路**（拦下时逐条写进 `nextActions`）：
 
@@ -277,7 +278,9 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 ④ 逐角色:档案里给该角色写 awaitRequirement: false
 ```
 
-**登记记录**：登记记录写在状态文档「需求确认」小节（含 64 位 sha256 字节指纹）；插件槽丢失时回退读它，指纹不符照样判 `**已漂移**`；**撤销批准=删该标记**；标记与 `approval=skip` 同属协作性记录，不是安全边界（只读不是沙箱，见 8.4）。`archive`/`deactivate` 会清 `enteredRoles`：重开项目时生产角色重新受门约束。
+**登记记录**：登记记录写在状态文档「需求确认」小节（含 64 位 sha256 字节指纹）并带 `cycleId`；插件槽丢失时回退读它（仅第 1 轮自愈；第 2 轮起不接受旧 marker），指纹不符照样判 `**已漂移**`；**撤销批准=删该标记**；标记与 `approval=skip` 同属协作性记录，不是安全边界（只读不是沙箱，见 8.4）。`archive`/`deactivate` 会清 `enteredRoles`：重开项目时生产角色重新受门约束。
+
+**批准后旧角色**：新轮批准后再次 `relay_spawn`，绑定 `cycleId !== 当前轮` → 自动 interrupt 旧会话并按新轮重派（`cycleRebound/cycleReboundFrom`）；直接 `relay send` 旧绑定会回 `requirement_stale`，提示先重绑。
 
 **登记之后**：补派 `relay_spawn role=be`/`role=fe`（或再 kickoff）；pm 互呼 arch 确认→arch 出 `架构师.md`（契约变登记 `contractRevision`）→be/fe 实现并写自测证据→qa 只读复检、不合格回 be→`relay action=ledger`（插件直写台账；失败才回全文）。
 
@@ -344,9 +347,9 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **7797 B**（≈2.2k token） | ≤ 8 KB（8192 B；0.3.x 新增 engine/writeIsolation） |
+| 工具定义（4 个工具面 active） | **7911 B**（≈2.3k token） | ≤ 8 KB（8192 B；0.3.x 新增 engine/writeIsolation/需求轮次） |
 | 技能目录（24 份 description） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 `be`） | **3124 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 `be`） | **3139 token** | ≤ 3.8k token |
 | 旧名 wrapper（5 个） | **0 B**（0.2.0 已删除） | 不计 |
 | 回执样本 `status` / `load` | 784 B / 653 B | — |
 | 台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |
@@ -399,7 +402,8 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 |---|---|
 | `from_spoofed` | 显式 `from` 与调用者登记身份不符（只有主会话可代他人记账） |
 | `self_send` | `from===to`，被拒绝；主会话不在等待图里留边 |
-| `bypass_required` | 主会话派未确认生产角色；显式 `bypass=true` 才放行（红字留痕） |
+| `bypass_required` | 主会话派/发未确认生产角色；显式 `bypass=true` 才放行（红字留痕） |
+| `requirement_pending` / `requirement_stale` | 角色被需求门拦；或目标绑定属旧需求轮，需先 `relay_spawn` 自动重绑 |
 | `deferred` | 被需求确认门拦下（**不是失败**） |
 | `evidence_required` | `approve` 缺 `ask_user_question` 证据；或显式 `selfCertified=true` 自证 |
 | `rejected` / `delegated_caller` | 角色子会话调 `approve`；交主会话登记 |
@@ -432,7 +436,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 - **环境事实按平台注入**：`ENV_NOTES` 分 win32/posix 两套，`feature` 按 `process.platform` 选；Windows 的 PowerShell 5.1/GBK 事实不会注入到 macOS/Linux 角色。
 - **插件会直接写工作区**：状态文档/台账/契约模板/`.active`/kickoff 初始状态文档都由插件按 `sandboxPolicy.resolve({session})` + `fs.writeText` 落盘（仅限项目根之内）；失败才回落「插件回全文 → 会话 `write`」，回执带 `written:false`/`writeError`/`documentText`，只读角色调用不代写。
-- **需求确认门**：生产角色**首次入场**按需求文档**原始字节** SHA256 拦截；文档一改自动作废；读不出单列 `doc_unreadable`；被拦是 `deferred` 不是失败。`archive`/`deactivate` 清 `enteredRoles`。
+- **需求确认门**：生产角色的 **spawn/send** 按**当前需求轮次**检查需求文档**原始字节** SHA256；文档一改或 kickoff 换 goal 即新轮/旧批准作废；读不出单列 `doc_unreadable`；被拦不是失败。`archive`/`deactivate` 清 `enteredRoles`。
 - **只读角色**是 allow-list 三层（`restrict` + agent 级 `guard` + 执行期校验），**不是沙箱**；加固失败不记账并持续重试。身份表独立于可清绑定。
 - **单等待位**：一个角色同时只等一个人；已在等时互呼只送达不进等待图（`busyMerged`）。
 - **回复投递失败不丢等待边（F-03）**：只有投递成功才闭合等待；失败回执带 `replyWaitPreserved` 与 `nextActions`。

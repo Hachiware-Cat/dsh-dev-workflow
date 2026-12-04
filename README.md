@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.3.1**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.3.2**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -59,7 +59,7 @@ workflow_state action=approve note="用户确认了取消接口的验收标准"
 workflow_state action=approve note="…" selfCertified=true   # 回执/台账红字
 ```
 
-需求门按 `docs/workflow/项目经理.md` 的**原始字节 SHA256** 钉指纹，文档改一版自动作废、要重新登记。用户不想登记时可在 `docs/workflow/.active` 写一行 `approval=skip`（用户侧逃生阀）。未确认前 `@be`/`@fe`/`@dba` 首次入场会回 `deferred`（不是失败）；`@pm`、只读、`@arch` 照派。
+需求门按 `docs/workflow/项目经理.md` 的**原始字节 SHA256** 钉指纹，文档改一版自动作废、要重新登记。用户不想登记时可在 `docs/workflow/.active` 写一行 `approval=skip`（用户侧逃生阀）。未确认前 `@be`/`@fe`/`@dba` 的 spawn/send 都会被拦（每轮需求各一次）；`@pm`、只读、`@arch` 照派。
 
 **3. 派 arch / be / fe（或一次派齐）**
 
@@ -104,6 +104,15 @@ relay action=archive                              # 保留历史、清等待/解
 | ~~`workflow_state_status`~~ 等 5 个旧名 | —— | **0.2.0 已删除**；旧代码/文档里的旧名需改成 `workflow_state(action=…)` |
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
+
+## 0.3.2 变更（需求轮次:同一会话每次新需求都重新确认）
+
+- **每轮需求(D-27)**:`relay action=kickoff goal="…"` 的 goal 指纹(trim+折叠空白)与当前轮不同即开新轮;**同 goal 重试/补派不新开**;空 goal 不新开。新轮清空本轮批准,旧批准只留在 `requirementHistory`。
+- **门对 spawn 与 send 都生效**:当前轮未批准时,@be/@fe 等生产角色即使**以前入场/已绑定**也会被拦;主会话可 `bypass=true` 红字放行,角色不可。`relay send` 新增 `requirement_pending`/`bypass_required`;已批准但绑定属旧轮 → `requirement_stale`。
+- **批准按轮**:`workflow_state action=approve` 记录当前轮 + 文档指纹;文档改版或换 goal 即失效。
+- **旧角色自动重绑**:新轮批准后,下一次 `relay_spawn` 发现绑定属旧轮 → interrupt 旧会话并按新轮重派(回执 `cycleRebound/cycleReboundFrom/cycleReboundAgent`),无需 `force`。
+- `status`/`workflow_state status` 显示需求轮次与是否批准;`relay help`/schema 的 `bypass` 说明覆盖 kickoff/spawn/send。
+- **升级注意**:这是行为收紧——同一项目第二次需求未确认前,旧 @be/@fe 不能接新活;需要重派/重绑。
 
 ## 0.3.1 变更（写隔离 L0+L1+单写者租约）
 
@@ -243,9 +252,9 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **7797 B**（≈2.2k token） | ≤ 8 KB（8192 B） |
+| 工具定义（4 个工具面 active） | **7911 B**（≈2.3k token） | ≤ 8 KB（8192 B） |
 | 技能目录（24 份） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 = `be`） | **3124 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 = `be`） | **3139 token** | ≤ 3.8k token |
 | ~~旧名 wrapper（5 个）~~ | ~~2279 B~~ → **0 B** | 0.2.0 已删除 |
 | 回执样本：`status` / `load` | 784 B / 653 B | — |
 | 回执样本：台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |
@@ -256,7 +265,7 @@ relay action=archive                              # 保留历史、清等待/解
 
 - **环境事实按平台注入**：`ENV_NOTES` 分 win32/posix 两套，`feature` 按 `process.platform` 选；Windows 的 PowerShell 5.1/GBK 事实不会注入到 macOS/Linux 角色。
 - **插件会直接写工作区**：状态文档/台账/契约模板/`.active`/kickoff 初始状态文档都由插件按 `sandboxPolicy.resolve({session})` + `fs.writeText` 落盘（仅限项目根之内）；失败才回落「插件回全文 → 会话 `write`」，回执带 `written:false`/`writeError`/`documentText`，只读角色调用不代写（`READONLY_CALLER`）。
-- **需求确认门**：`kickoff`/`relay_spawn` 在生产角色**首次入场**处按需求文档（默认 `docs/workflow/项目经理.md`）**原始字节** SHA256 拦截（GBK 文档改内容也会漂移；读不出单列 `doc_unreadable`）；文档一改，「用户已确认」自动作废。登记只收主会话（`workflow_state action=approve`，或旧入口 `save requirementApproval={by:"user"}`）；被拦是 `deferred` 不是失败。四条出路：主会话登记 / `.active` 写 `approval=skip` / `requirementApproval:"track"|"off"` / 角色档案 `awaitRequirement:false`。`archive`/`deactivate` 清 `enteredRoles`，重开时生产角色重新受约束。
+- **需求确认门**：`kickoff`/`relay_spawn` 在生产角色的 **spawn/send** 处按**当前需求轮次**检查文档（默认 `docs/workflow/项目经理.md`）**原始字节** SHA256 拦截（GBK 文档改内容也会漂移；读不出单列 `doc_unreadable`）；文档一改，「用户已确认」自动作废。登记只收主会话（`workflow_state action=approve`，或旧入口 `save requirementApproval={by:"user"}`）；被拦是 `deferred` 不是失败。四条出路：主会话登记 / `.active` 写 `approval=skip` / `requirementApproval:"track"|"off"` / 角色档案 `awaitRequirement:false`。`archive`/`deactivate` 清 `enteredRoles`；换 kickoff goal 即新轮，旧批准作废。
 - **只读角色**是「allow-list + 不直接持有写工具」而非沙箱：先在子 agent 作用域逐名 `restrict({deny})` 收走已知写/派生工具，再挂 **agent 级 `guard`**（白名单外的任何工具名一律拒绝，含宿主未来新增工具），最后执行期校验（`readonly_denied`/`READONLY_NOT_READY`）——三层各自在回执自证；加固两层都失败不记账并持续重试。逃生口 `readonlyUnsafeAllow` 默认空、需用户显式配置。身份表独立于可清绑定，解绑后不 fail-open。
 - **单等待位**：一个角色同时只等一个人；已在等时互呼只送达不进等待图（`busyMerged` 计数），用 `relay action=release from=<角色>` 或超时释放。
 - **回复投递失败不丢等待边（F-03）**：只有投递成功才闭合等待；失败/熔断时原边保留，回执带 `replyWaitPreserved` 与 `nextActions`。

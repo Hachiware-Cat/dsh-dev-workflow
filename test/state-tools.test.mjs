@@ -1201,3 +1201,80 @@ test('0.3.1 save 不误清:租约属于别的角色 / 没传 role / dryRun / 写
   assert.equal(r4.writeLeaseReleased, undefined)
   assert.equal(renderOnly.slot.writeLease.role, 'be')
 })
+
+// ── 0.3.2 需求轮次:approve 钉当前轮 / status 显示轮次 / save 登记写 cycleId ──
+
+test('0.3.2 approve:登记写入 cycleId,同步 requirementCycle.approved*;status 显示轮次', async () => {
+  const { rt, slot } = makeRt({ files: { [REQ_REL]: '需求:登录\n', [ACTIVE_REL]: 'active\n' } })
+  rt.askUserEvidence = () => ({ seen: true, match: 'cwd' })
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const res = await call(tools, 'approve', { root: '/proj', note: '用户确认' }, {})
+  assert.equal(res.status, 'approved')
+  assert.equal(res.cycle, 1)
+  assert.equal(res.cycleLabel, '第1轮')
+  assert.equal(slot.requirement.cycleId, 1, '批准记录必须带 cycleId(门按它判轮次)')
+  assert.equal(slot.requirementCycle.id, 1)
+  assert.equal(slot.requirementCycle.approvedDigest, res.digest)
+  assert.ok(slot.requirementCycle.approvedAt, 'approvedAt 必须写入')
+  assert.equal(slot.requirementCycle.approvedBy, 'user')
+
+  const st = await call(tools, 'status', { root: '/proj' }, {})
+  assert.equal(st.requirementCycle.id, 1)
+  assert.equal(st.requirementCycle.approved, true)
+  assert.equal(st.requirementCycle.approvedDigest, res.digest)
+  const text = tools.renderState(st)[0].text
+  assert.match(text, /需求轮次:第 1 轮\(已批准/)
+  assert.match(String(st.requirementView), /第1轮/)
+})
+
+test('0.3.2 save requirementApproval:旧登记路径同样写 cycleId(兼容)', async () => {
+  const { rt, slot } = makeRt({ files: { [REQ_REL]: '需求:登录\n', [ACTIVE_REL]: 'active\n' } })
+  rt.writeWorkspace = async () => ({ ok: true })
+  const tools = createStateTools({ rt })
+  const res = await call(tools, 'save', { root: '/proj', requirementApproval: { by: 'user', note: '确认' } }, {})
+  assert.equal(res.requirementApproval.ok, true)
+  assert.equal(res.requirementApproval.cycle, 1)
+  assert.equal(slot.requirement.cycleId, 1)
+  assert.equal(slot.requirementCycle.id, 1)
+  assert.equal(slot.requirementCycle.approvedDigest, res.requirementApproval.digest)
+})
+
+test('0.3.2 status:批准属于旧轮 → approved=false 且文案点明"批准属于上一轮"', async () => {
+  const docText = '需求:登录\n'
+  const digest = sha256Hex(docText)
+  const { rt, slot } = makeRt({
+    files: { [REQ_REL]: docText, [ACTIVE_REL]: 'active\n' },
+    slot: {
+      requirementCycle: { id: 2, goalDigest: 'g2', goalText: '需求B', startedAt: '2026-01-01 00:00:00' },
+      requirement: { digest, at: '2026-01-01 00:00:00', by: 'user', cycleId: 1, docPath: REQ_REL },
+    },
+  })
+  const tools = createStateTools({ rt })
+  const st = await call(tools, 'status', { root: '/proj' }, {})
+  assert.equal(st.requirementCycle.id, 2)
+  assert.equal(st.requirementCycle.approved, false, '旧轮批准不能算当前轮已批准')
+  assert.equal(st.requirementCycle.approvedDigest, '')
+  assert.match(String(st.requirementView), /批准属于上一轮/)
+  assert.match(String(st.requirementView), /第 2 轮|第2轮/)
+})
+
+test('0.3.2 status:第 2 轮起,状态文档里的旧机读标记不能复活旧批准', async () => {
+  const docText = '需求:登录\n'
+  const digest = sha256Hex(docText)
+  const marker = `<!-- dsh-dev-workflow:req-approval ${JSON.stringify({ digest, by: 'user', at: '2026-01-01 00:00:00' })} -->`
+  const stateDoc = `# 流程状态\n\n## 需求确认\n- ✅ 已登记:by=user\n${marker}\n\n## 当前进度\n- x\n`
+  const { rt, slot } = makeRt({
+    files: { [REQ_REL]: docText, [ACTIVE_REL]: 'active\n', [STATE_REL]: stateDoc },
+    slot: {
+      requirementCycle: { id: 2, goalDigest: 'g2', goalText: '需求B', startedAt: '2026-01-01 00:00:00' },
+      requirement: null,
+    },
+  })
+  const tools = createStateTools({ rt })
+  const st = await call(tools, 'status', { root: '/proj' }, {})
+  assert.equal(slot.requirement, null, 'status 只读,不写批准')
+  assert.equal(st.requirementCycle.id, 2)
+  assert.equal(st.requirementCycle.approved, false, '恢复标记只对第 1 轮有效')
+  assert.match(String(st.requirementView), /批准属于上一轮/)
+})
