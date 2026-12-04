@@ -216,6 +216,8 @@ test('E2E:真装返回 0 —— 包被复制(含 LICENSE/package.json),受管段
       assert.ok(fs.existsSync(path.join(fixture.packageDir, file)), `${file} 必须随包复制`)
     }
     assert.ok(fs.existsSync(path.join(fixture.packageDir, 'lib', 'feature.js')), 'lib/ 必须随包复制')
+    assert.ok(fs.existsSync(path.join(fixture.packageDir, 'docs', 'getting-started.md')), 'docs/ 必须随包复制(README 直链,缺了就是死链)')
+    assert.ok(fs.existsSync(path.join(fixture.packageDir, 'docs', 'reference.md')), 'docs/reference.md 必须随包复制')
     const copiedPackage = JSON.parse(fs.readFileSync(path.join(fixture.packageDir, 'package.json'), 'utf8'))
     assert.equal(copiedPackage.name, 'dsh-dev-workflow')
 

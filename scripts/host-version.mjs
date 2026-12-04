@@ -5,15 +5,15 @@
  * 用途:
  *   · `install.mjs` 安装前自检(F-14):读宿主版本,与 `package.json.engines.dsh` 比较,
  *     不满足时给清晰提示(安装器**只做**安装前预检;bundle 路线由宿主在加载时拒绝,
- *     物化路线由宿主在预设挂载时把不兼容行 disabled —— 见 README/使用说明);
- *   · `check-host-contract.mjs` 的版本比较同源(公开 `compareVersions`)。
+ *     物化路线由宿主在预设挂载时把不兼容行 disabled —— 见 README);
+ *   · `install.mjs` 的版本比较同源(公开 `compareVersions`)。
  *
  * 宿主版本的来源(按优先级):
  *   1. `DSH_APP_ASAR` 指向的 **app.asar** → 读 asar 内的 package.json(桌面版根包
  *      与 `dsh/package.json` 的 version 都是宿主版本);
  *   2. `DSH_APP_ASAR` 指向一个**目录**(解包后的宿主 / CI 夹具)→ 读目录下
  *      `package.json` 或 `dsh/package.json`;
- *   3. 本机候选路径(与 `check-host-contract` 的候选一致)。
+ *   3. 本机候选路径。
  * 读不到 → 返回 `{version:'', reason}`(调用方 warn,不阻断)。
  */
 

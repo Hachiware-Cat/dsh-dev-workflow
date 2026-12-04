@@ -1,4 +1,4 @@
-# dsh-dev-workflow 的 bundle 层:唯一组合行(声明 preset-dsh-dev-workflow)。注释与同步纪律见 docs/preset-notes.md;有效 YAML 行与宿主 standard 快照的对照由 scripts/check-host-contract.mjs 校验。
+# dsh-dev-workflow 的 bundle 层:唯一组合行(声明 preset-dsh-dev-workflow)。有效 YAML 行需与宿主 standard 快照逐行对照,同步步骤见 docs/getting-started.md(仓库不带静态检查脚本)。
 
 - insert:
     - id: preset-dsh-dev-workflow

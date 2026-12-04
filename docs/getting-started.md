@@ -1,7 +1,7 @@
 # 快速上手（装与生效 · 10 分钟上手）
 
 > 本册覆盖：**装与生效**（两条安装路线、文件位置、生效规则、宿主标准预设同步）、**10 分钟上手**、**kickoff/profile/需求门/开工检查** —— 新用户必需的路径。
-> 工具/参数/阈值等细节看 [reference.md](./reference.md)；回执报错看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
+> 工具/参数/阈值等细节看 [reference.md](./reference.md)；回执报错看 [troubleshooting.md](./troubleshooting.md)；总览回 [README.md](../README.md)。
 > 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.5.0。
 
 ## 一、这是什么
@@ -44,11 +44,11 @@ node install.mjs --uninstall        # 只撤受管段(包文件/旧目录留档�
 
 - 路线二做的事：包复制进 `<profile>/node_modules/dsh-dev-workflow/`，包根 `cordis.patch.yml` **逐字**夹进 `<profile>/cordis.patch.yml`；旧 pnpm 模块下路线一会报 `ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF`（profile 目录跑 `pnpm install` 即修）。裸装路线（`npm pack`→解包→`Copy-Item`）用安装器补：`node node_modules\dsh-dev-workflow\install.mjs --profile <profile 目录>`。
 - 安装器**幂等**；`--uninstall` 清回 `[]`。profile 已 bundle/link 装过本包时，物化安装返回 退出码 **2** 拒绝，先 `dsh plugin remove dsh-dev-workflow`。
-- ⛔ **npm 走不通**（`0.0.1` 已于 2026-09-16 撤回，`0.0.5` 也未发布、`/latest` 404）。⚠️ **两条路只走一条**（都做会两份同 id 声明，后应用的 profile 补丁层**静默覆盖** bundle 层）。
+- ⛔ **npm 走不通**（没有发布过可用版本）。⚠️ **两条路只走一条**（都做会两份同 id 声明，后应用的 profile 补丁层**静默覆盖** bundle 层）。
 - 组合层改完由 **HMR 监听生效**（监听 profile manifest 与用户 `cordis.patch.yml`；插件源码 `lib/` 不在监听范围，改它需重启）。
-- 装成确认：`plugin_manager` 里出现 `include:preset-dsh-dev-workflow`，新建会话的预设名册里「工作流模式」没有「加载失败」红字；再跑 `node scripts/check-host-contract.mjs` 退出码 0（见 2.4），**并做真实冒烟**：`relay action=providers` 能列出 provider、`relay_spawn role=pm` 回 `status:spawned`/`transport:subagent`；若报 `startActivation ... TypeError` 就是宿主/插件契约漂移（检查器看不出）。⚠️ 只看 `fiberPhase=active` 不够——它只说明声明行挂上了。
+- 装成确认：`plugin_manager` 里出现 `include:preset-dsh-dev-workflow`，新建会话的预设名册里「工作流模式」没有「加载失败」红字；**并做真实冒烟**：`relay action=providers` 能列出 provider、`relay_spawn role=pm` 回 `status:spawned`/`transport:subagent`；若报 `startActivation ... TypeError` 就是宿主/插件契约漂移。⚠️ 只看 `fiberPhase=active` 不够——它只说明声明行挂上了。
 
-三条禁令：① profile 目录别跑 `npm install`（pnpm 工程；包管理器走 `dsh plugin`/`plugin_manager`）。② 别往 profile 的 `cordis.patch.yml` 插顶层 `- id: dsh-dev-workflow` 行（那是**宿主平面**行，会把 4 个工具面与 24 技能挂到**每个**会话；正确形状是**缩进**在预设 `config.plugins` 里）。③ 改 preset 只改**包根**；profile 那份由 `install.mjs` 逐字物化。组合层注释见 [`docs/preset-notes.md`](../preset-notes.md)。
+三条禁令：① profile 目录别跑 `npm install`（pnpm 工程；包管理器走 `dsh plugin`/`plugin_manager`）。② 别往 profile 的 `cordis.patch.yml` 插顶层 `- id: dsh-dev-workflow` 行（那是**宿主平面**行，会把 4 个工具面与 24 技能挂到**每个**会话；正确形状是**缩进**在预设 `config.plugins` 里）。③ 改 preset 只改**包根**；profile 那份由 `install.mjs` 逐字物化。
 
 ### 2.2 文件位置
 
@@ -56,13 +56,13 @@ node install.mjs --uninstall        # 只撤受管段(包文件/旧目录留档�
 |---|---|
 | 插件/技能 | `<profile>/node_modules/dsh-dev-workflow/`；`skills/` 24 份（6 份带附件） |
 | 组合补丁段 | 物化路线：`<profile>/cordis.patch.yml` 受管段；bundle 路线无 |
-| 宿主契约检查 | 包内 `scripts/check-host-contract.mjs`（只读；`scripts/asar-read.mjs` 是它与宿主版本自检共用的 asar 读取器） |
+| 宿主 preset 快照 | 包根 `cordis.patch.yml` 的 `config.plugins`（对照纪律见 2.4） |
 | 插件私有状态 | `${DSH_HOME:-~/.dsh}/dsh-dev-workflow/state.json`（等待图/熔断/绑定/台账/仲裁/计数/最近 lint/开工记忆），在插件侧、不落工作区 |
 | 自定义档案 | `${DSH_HOME:-~/.dsh}/dsh-dev-workflow/profiles.json`（可选）。⚠️ **在会话工作区之外**：沙箱拒写，插件不代改；需要用户在自己的终端编辑（或用户批准） |
 | 人工入口预设 | **默认不装**；要人工以角色身份开会话自建 preset，角色表见 reference 的「档案与自定义」 |
 | 项目侧 | `AGENTS.md`（项目根，DSH 自动注入；`project-archive`）、`接口文档.md`（`api-docs`）、`流程状态.md`、`协作台账.md`、各角色产出、`docs/api/`；`docs/workflow/.active` 可选 |
 
-**插件会直接写工作区**（0.0.5）：状态文档/台账/契约模板/`.active`/初始状态文档由插件按 `sandboxPolicy.resolve({session})` + `fs.writeText` 落盘（仅限项目根之内）；失败才回落「插件回全文 → 会话 `write`」（口径见 reference 的「落盘铁律」）。
+**插件会直接写工作区**：状态文档/台账/契约模板/`.active`/初始状态文档由插件按 `sandboxPolicy.resolve({session})` + `fs.writeText` 落盘（仅限项目根之内）；失败才回落「插件回全文 → 会话 `write`」（口径见 reference 的「落盘铁律」）。
 
 ### 2.3 生效规则
 
@@ -78,17 +78,9 @@ node install.mjs --uninstall        # 只撤受管段(包文件/旧目录留档�
 
 ### 2.4 与宿主标准预设的同步（DSH 升级后必做）
 
-包根 `cordis.patch.yml` 的 `config.plugins` 是**宿主「标准模式」预设的一份快照** + 末行 `dsh-dev-workflow`；只允许 `persona` 段落与末行跟标准预设不同。DSH 升级会改标准预设的行，所以升级后跑一次：
+包根 `cordis.patch.yml` 的 `config.plugins` 是**宿主「标准模式」预设的一份快照** + 末行 `dsh-dev-workflow`；只允许 `persona` 段落与末行跟标准预设不同。DSH 升级会改标准预设的行，所以升级后要做**人工对照**：打开宿主自身的 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml` 与本包快照，逐行核对 id/name/disabled/isolate/config（行顺序不比较），并确认快照引用的包在宿主里都存在、`SubagentStartRequest` 仍是扁平 spec、`agentTeams` 仍是任务板。仓库不带静态检查脚本，这一步只能人工对照。
 
-```powershell
-node scripts/check-host-contract.mjs                    # 默认取**运行中**的宿主(由 DSH_INSTALL_DIR 推导),其次安装目录
-node scripts/check-host-contract.mjs --app <app.asar>   # 显式指定宿主(也支持 --app=…;--require 为门禁模式)
-node scripts/check-host-contract.mjs --require          # 找不到宿主按失败算(CI 用,退出码 2)
-```
-
-退出码：`0` 一致 / `1` 漂移 / `2` 无法检查。它做四件事：逐行比对宿主内置 `@deepseek-ai/dsh-web-app/presets/standard.patch.yml`（行 id/name/disabled/isolate/config；行顺序不比较）、检查快照引用的包在宿主 asar 里是否存在、从宿主源静态核对 `SubagentStartRequest` 是否仍把 `parent`/`prompt` 放顶层、核对 `agentTeams` 是否仍是任务板（不是旧 mailbox）；包声明了 `engines.dsh` 时再核对宿主版本（本包已不声明，故跳过）。
-
-**它的覆盖面有边界**：不运行真实会话，也不校验工具的**运行时返回值**；签名/实现漂移仍可能只在冒烟里暴露。所以升级/换包后必须**真实冒烟**：
+**人工对照的覆盖面有边界**：不运行真实会话，也不校验工具的**运行时返回值**；签名/实现漂移仍可能只在冒烟里暴露。所以升级/换包后必须**真实冒烟**：
 
 ```powershell
 # 新建一个选中「工作流模式」预设的会话,然后:
@@ -112,7 +104,7 @@ relay_spawn role=pm             # 期望 status:spawned、transport:subagent、a
 | `tool-subagent-control` | `interrupt: false` | 缺省会多出 `interrupt_agent` |
 | `tool-plugin-manager` | `disabled: !!js "!ctx.get('profileContext')"` | 写死 `disabled: true` 会与标准模式的开关不一致 |
 
-升级后的固定动作：① 跑检查器；② 按 FAIL 行改**包根** `cordis.patch.yml`（物化路线再重跑 `install.mjs`）；③ 重挂 bundle（`plugin_manager` 关→开）或重启，确认预设卡片没有红字；④ **真实冒烟**（`relay action=providers` + `relay_spawn role=pm`）。
+升级后的固定动作：① **人工逐行对照**（仓库不含静态检查脚本）；② 按差异改**包根** `cordis.patch.yml`（物化路线再重跑 `install.mjs`）；③ 重挂 bundle（`plugin_manager` 关→开）或重启，确认预设卡片没有红字；④ **真实冒烟**（`relay action=providers` + `relay_spawn role=pm`）。
 
 ## 三、10 分钟上手
 
@@ -162,15 +154,13 @@ relay action=send from=pm to=arch msg="表结构请确认"
 
 新会话/换机器/升级 DSH 后，按这个顺序确认（都不修改文件，除 `kickoff`/`relay_spawn` 是真实开工动作）：
 
-1. **只读自检**：`node scripts/doctor.mjs --profile <web|desktop>` —— profile/包/组合层/state/档案/待处理项，PASS/WARN/FAIL + 下一步。
-2. **宿主契约**：`node scripts/check-host-contract.mjs --require` 退出码 0（2.4）。
-3. **预设卡片**：新建会话的预设名册里「工作流模式」无「加载失败」红字。
-4. **真实冒烟**：`relay action=providers` 列出 provider；`relay_spawn role=pm` 回 `status:spawned`/`transport:subagent`。
-5. **项目面**：`workflow_state action=status`（未激活看 `inactive` 提示）；`relay action=profile` 看当前档案；`docs/workflow/.active` 只在需要固定 `stateName=`/`profile=`/`off`/`approval=skip` 时才写。
-6. **再开工**：`relay action=kickoff goal="…"`（或 `relay_spawn role=pm`）。
+1. **预设卡片**：新建会话的预设名册里「工作流模式」无「加载失败」红字（升级后按 2.4 人工对照）。
+2. **真实冒烟**：`relay action=providers` 列出 provider；`relay_spawn role=pm` 回 `status:spawned`/`transport:subagent`。
+3. **项目面**：`workflow_state action=status`（未激活看 `inactive` 提示）；`relay action=profile` 看当前档案；`docs/workflow/.active` 只在需要固定 `stateName=`/`profile=`/`off`/`approval=skip` 时才写。
+4. **再开工**：`relay action=kickoff goal="…"`（或 `relay_spawn role=pm`）。
 
 ## 五、下一步
 
 - 要查某个 action/参数/回执字段、阈值、档案字段、技能归属 → [reference.md](./reference.md)。
 - 回执报错、门拦人、安装/预设异常 → [troubleshooting.md](./troubleshooting.md)。
-- 只想知道手册怎么分册 → [使用说明.md](../../使用说明.md)（索引）。
+- 回到总览与安装入口 → [README.md](../README.md)。

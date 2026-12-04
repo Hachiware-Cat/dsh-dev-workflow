@@ -37,7 +37,7 @@
  * 用法:
  *   node install.mjs                       # 接进 $DSH_HOME/profiles/web
  *   node install.mjs --profile web         # 裸名 = $DSH_HOME/profiles/web(与 README 一致)
- *   node install.mjs --profile <目录>       # 绝对/相对路径写法也可(与使用说明一致)
+ *   node install.mjs --profile <目录>       # 绝对/相对路径写法也可
  *   node install.mjs --dry-run             # 只打印将要写什么,不动任何文件
  *   node install.mjs --uninstall           # 撤掉受管段(包文件与旧目录留档都不动)
  */
@@ -73,12 +73,13 @@ import {
 const SOURCE_DIR = dirname(fileURLToPath(import.meta.url))
 
 /** 递归复制的目录(相对包根)。`scripts/` 让副本里的 install.mjs 仍能做宿主版本自检
- *  (F-14 读 `scripts/host-version.mjs`);缺失时自检降级为 warn,不阻断安装。 */
-const DIRS = ['lib', 'skills', 'examples', 'scripts']
+ *  (F-14 读 `scripts/host-version.mjs`);缺失时自检降级为 warn,不阻断安装。
+ *  `docs/` 是三册手册,README 直接链过去 —— 不复制就会在装好的包里变成死链。 */
+const DIRS = ['lib', 'skills', 'examples', 'scripts', 'docs']
 
 /** 逐个复制的包根文件。只列运行时用得上的:`package.json` 是包元数据(0.0.4 起声明版本号;宿主版本门禁仍不声明),`cordis.patch.yml`
  *  是唯一组合行来源,几份 md 是随包文档,`install.mjs` 自己也要在副本里能跑。 */
-const FILES = ['package.json', 'cordis.patch.yml', 'README.md', '使用说明.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'LICENSE', 'install.mjs']
+const FILES = ['package.json', 'cordis.patch.yml', 'README.md', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'LICENSE', 'install.mjs']
 
 /** 写受管段时,附在注释头里的「为什么走物化这条路」。 */
 const MATERIALIZE_REASON = [
@@ -186,7 +187,7 @@ function uniqueSuffix() {
 }
 
 /**
- * 解析 `--profile` 的两种写法(README 与使用说明此前各写一种,这里是统一入口):
+ * 解析 `--profile` 的两种写法(README 与终端命令此前各写一种,这里是统一入口):
  *   · 不含路径分隔符的裸名(`web`)→ `$DSH_HOME/profiles/web`(profile 名);
  *   · 其余(绝对路径 / 相对路径 / 含分隔符)→ 按路径 resolve。
  * 裸名但 `$DSH_HOME/profiles/<name>` 不存在时,保留名字语义以便报错信息点出期望路径。
@@ -661,7 +662,7 @@ async function installMain({ argv, env, root, log }) {
   log.log('\n组合层写入后由 HMR 监听生效(桌面/Web 的 profile 补丁层会热重载;源码 lib/ 不在默认监听范围)之后:')
   log.log(`  1. 新建会话时名册里会出现「工作流模式」(id = ${PRESET_ID});`)
   log.log('  2. 选中它的会话才装得上本插件的工具与 24 份随包技能,别的预设一个字节都不装;')
-  log.log(`  3. 验证**预设可用**:新建会话的预设名册/设置里那张卡片不应有「加载失败」红字;再跑一次 \`node scripts/check-host-contract.mjs\`,退出码 0 = 行列表与宿主 standard 一致。`)
+  log.log(`  3. 验证**预设可用**:新建会话的预设名册/设置里那张卡片不应有「加载失败」红字;再做真实冒烟 \`relay action=providers\` + \`relay_spawn role=pm\`。`)
   log.log(`     注意:plugin_manager list_plugins 里 include:preset-${PRESET_ID} 的 fiberPhase=active 只说明**声明行**挂上了,预设内部挂载失败不会改变它,别当验证。\n`)
   log.log('  4. 在「工作流模式」会话的第一条消息里贴这句(整段可复制):')
   log.log('     relay action=kickoff goal="用一句话写清要做什么"')

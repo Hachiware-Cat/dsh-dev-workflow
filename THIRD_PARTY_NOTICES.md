@@ -3,7 +3,7 @@
 本文件列出 `dsh-dev-workflow` 随包技能（`skills/`）中可识别的第三方来源与许可。
 本仓库整体以 [MIT](./LICENSE) 发布（© 2026 Hachiware-Cat），但**不影响**下列内容各自的许可。
 
-> 审计过程、证据与置信度见 [`docs/skills-upstream-audit.md`](./docs/skills-upstream-audit.md)。
+> 审计过程、证据与置信度见仓库根 `docs/skills-upstream-audit.md`（不随包）。
 
 ## 已确认来源（保留上游署名）
 
@@ -40,7 +40,7 @@
 - `api-docs` —— 中文撰写，围绕本插件的接口文档约定。
 - `project-archive` —— 中文撰写，围绕 `AGENTS.md` 建档与增量刷新流程。
 
-## 待确认（发布前必须处理）
+## 未解决来源
 
 | 技能 | 疑似上游 | 状态 |
 |---|---|---|
@@ -51,10 +51,6 @@
 `frontend-design` 与 `impeccable` 使用 Apache-2.0，比 MIT 多两条硬要求：
 
 1. 分发时随附许可证全文 —— 已附 `LICENSE.apache-2.0`；
-2. 若上游提供 `NOTICE`，必须保留其署名 —— 已附 `NOTICE`，但 `impeccable` 的上游 NOTICE 原文因网络受限尚未取得，**发布前必须替换**。
+2. 若上游提供 `NOTICE`，必须保留其署名 —— 已附 `NOTICE`；`impeccable` 的上游 NOTICE 原文尚未取得，当前 `NOTICE` 为替代文本。
 
-## 遗留事项
 
-- 本审计基于公开索引中的正文比对，未做逐字全文 `diff`；「高」置信度项建议发布前再核对一遍原文。
-- `ponytail`、`requesting-code-review` 的上游自身也是"改编自社区"，更早的作者无法追溯。
-- `testing-strategy` 的许可证是唯一未解决项。

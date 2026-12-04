@@ -3,9 +3,9 @@
  * dsh-dev-workflow — **最小 asar 只读读取器**(零第三方依赖)。
  *
  * 为什么自己实现:官方 `@electron/asar` 是宿主安装目录里的包,不能作为本插件的依赖
- * (不引新依赖);而 `check-host-contract` 从第一轮起就已经内联过一份等价实现,这里
- * 把它抽成共享模块,给 `check-host-contract`、`test/host-contract.test.mjs` 与
- * `install.mjs` 的宿主版本自检(engines.dsh)**同一套事实来源**。
+ * (不引新依赖);原先几个脚本各自内联过一份等价实现,这里抽成共享模块,给
+ * `install.mjs` 的宿主版本自检(engines.dsh)与其它需要读宿主 asar 的脚本
+ * **同一套事实来源**。
  *
  * 只读、无副作用;只支持普通(unpacked=false)条目。
  *

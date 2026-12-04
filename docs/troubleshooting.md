@@ -1,12 +1,10 @@
 # 排障与运维（升级 / 重启 / 回滚）
 
 > 本册覆盖：**排障前 10 条 → 全量排障表 → 逃生阀总表 → 升级/重启/回滚**。
-> 参数/回执字段的含义看 [reference.md](./reference.md)；安装与预设同步步骤看 [getting-started.md](./getting-started.md)；手册总览回 [使用说明.md](../../使用说明.md)。
+> 参数/回执字段的含义看 [reference.md](./reference.md)；安装与预设同步步骤看 [getting-started.md](./getting-started.md)；总览回 [README.md](../README.md)。
 > 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.5.0。
 
-## 一、先跑只读自检
-
-> **先跑一次只读自检**：`node scripts/doctor.mjs --profile <web|desktop>`（profile/包/组合层/state/档案/待处理项 → PASS/WARN/FAIL + 下一步；不修改任何文件）。宿主契约再跑 `node scripts/check-host-contract.mjs --require`（退出码 `0` 一致 / `1` 漂移 / `2` 无法检查）。
+## 一、先判断是哪一层
 
 排障时先判断**是哪一层**：① 宿主/预设加载（卡片「加载失败」、选预设起不了会话）；② 插件运行时（`inactive`、权限、需求门）；③ 项目文档/落盘（`written:false`、`persistCheck`）；④ 档案/配置（`profiles.json`、组合层 config）；⑤ 平台环境（沙箱、PowerShell/GBK）。
 
@@ -14,7 +12,7 @@
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 预设名册里「工作流模式」显示「**加载失败**」/ 选它建不了会话 | 预设行列表与宿主 standard 漂移：某行的包或子路径被删、配置非法 → `node scripts/check-host-contract.mjs` 看 FAIL 行，按 [getting-started.md](./getting-started.md) 的「与宿主标准预设的同步」删/补该行，再重挂 bundle（`plugin_manager` 关→开）或重启。`fiberPhase=active` 不能当验证 |
+| 预设名册里「工作流模式」显示「**加载失败**」/ 选它建不了会话 | 预设行列表与宿主 standard 漂移：某行的包或子路径被删、配置非法 → 按 [getting-started.md](./getting-started.md) 的「与宿主标准预设的同步」逐行比对后删/补该行（无静态检查脚本），再重挂 bundle（`plugin_manager` 关→开）或重启。`fiberPhase=active` 不能当验证 |
 | `from_spoofed` | `from` 与调用者登记身份不符（带 `@` 时先归一）。删掉 `from` 让插件推断，或写自己的角色；**只有主会话**可以 `from=<其他角色>` 代记账（不建被代角色的等待边） |
 | `bypass_required` | 主会话派了未确认的生产角色。先 `workflow_state action=approve` 登记，或由主会话显式 `bypass=true`（回执/台账红字留痕）；角色子会话没有这条路 |
 | `rejected_off` | `.active` 写了 `off`（用户停工）。删掉该行/文件后重开工，或由主会话/协调者显式 `force=true` 解除（回执红字"已解除用户停工"） |
@@ -29,9 +27,9 @@
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 预设名册里「工作流模式」显示「**加载失败**」/ 选它建不了会话 | 预设行列表与宿主 standard 漂移：某行的包或子路径被删、配置非法 → `node scripts/check-host-contract.mjs` 看 FAIL 行，按 [getting-started.md](./getting-started.md) 的 2.4 删/补该行，再重挂 bundle（`plugin_manager` 关→开）或重启 |
+| 预设名册里「工作流模式」显示「**加载失败**」/ 选它建不了会话 | 预设行列表与宿主 standard 漂移：某行的包或子路径被删、配置非法 → 按 [getting-started.md](./getting-started.md) 的 2.4 人工比对后删/补该行，再重挂 bundle（`plugin_manager` 关→开）或重启 |
 | 升级 DSH 后预设突然 broken | 同上：行列表是快照不是引用 → 按 getting-started 的 2.4 差异表对齐包根 `cordis.patch.yml` |
-| `fiberPhase=active` 但预设仍不可用 | 正常：`active` 只说明**声明行**挂上了，预设内部挂载失败不改变它 → 以预设卡片红字/检查器为准 |
+| `fiberPhase=active` 但预设仍不可用 | 正常：`active` 只说明**声明行**挂上了，预设内部挂载失败不改变它 → 以预设卡片红字与真实冒烟为准 |
 | 回执 `⚠️ 版本不一致:进程内 v… ≠ 磁盘 package.json v…` | 换过 `lib/` 但没重启 → 重启 DSH；预设行对齐本身不受影响 |
 | `status: inactive` | 未开工 → `kickoff goal="…"` 或 `relay_spawn role=pm` 激活 |
 | `requirement_pending`/`deferred(N)` | 需求门拦生产角色 → 四条出路（reference 的「需求确认门」） |
@@ -50,11 +48,11 @@
 | `no_reply` | 目标无已登记 agent 会话 → `relay_spawn role=<角色>` |
 | `UNAUTHORIZED` / 目标不在树里 | 直投失败 → 已自动回落调度者代投；仍失败看 `fallbackFromDirect`/`directError` 与 `status` 的 subagent 树 → 重派角色/重开工作流会话 |
 | 目标子会话冷恢复不了 | 角色会话已结束且宿主无法恢复 → `relay_spawn role=<角色> force=true` 重派后重发 |
-| 「↩ 回覆投递失败…等待关系**已保留**」/`replyWaitPreserved` | **F-03**：投递成功才释放，失败原边保留 → 重发回复或 `release` |
+| 「↩ 回覆投递失败…等待关系**已保留**」/`replyWaitPreserved` | 投递成功才释放，失败原边保留 → 重发回复或 `release` |
 | 「⚠️ 落盘不一致」/`persistCheck.match=false` | **M1**：磁盘与回执指纹不一致 → 重新 save；核对 `relPath`/`expected`/`actual` |
 | `save` 回执 `written:false` | 插件直写失败 → 按 `writeError` 处理，把 `documentText`（正文）write 到 `writeTo`；之后 status 的 `persistCheck` 会对上 |
 | 「⚠️ .active 告警:…」 | **D1**：无法识别非空行/`approval=` 未知值 → 按告警改行（行为不变） |
-| 回执 `bypassed`/台账「⚠️ 未确认即派活」 | **F-02**：主会话亲手派未确认生产角色（留痕）→ 正常；先登记或改子会话派 |
+| 回执 `bypassed`/台账「⚠️ 未确认即派活」 | 主会话亲手派未确认生产角色（留痕）→ 正常；先登记或改子会话派 |
 | 状态 `archivedAt`/「本项目已归档」 | 已 `archive`（send 被拒、绑定已清）→ 查历史 `ledger`/`status verbose=true`；再开工 `kickoff` |
 | `nameFallback`（名字被占） | 插件按「槽里的名字→裸角色名→`<role>-<项目短哈希>`→自动名」依次回退，回执标 `nameFallback` → 正常；要固定名先清旧会话 |
 | `forceInterrupted`（`force=true`） | 换人前已 interrupt 旧会话再派新会话 → 正常，不留孤儿 |
@@ -127,13 +125,13 @@
 
 ### 5.2 升级 DSH（宿主）
 
-1. 升级前后都跑 `node scripts/check-host-contract.mjs`（CI/发布用 `--require`；`--app <app.asar>` 显式指宿主）。
-2. 按 FAIL 行改**包根** `cordis.patch.yml`（只允许 `persona` 段落与末行 `dsh-dev-workflow` 跟标准预设不同）——差异点参考 [getting-started.md](./getting-started.md) 的 2.4。
+1. 升级前后**人工对照**宿主 `presets/standard.patch.yml` 与包根快照（仓库不带静态检查脚本）。
+2. 按差异改**包根** `cordis.patch.yml`（只允许 `persona` 段落与末行 `dsh-dev-workflow` 跟标准预设不同）——差异点参考 [getting-started.md](./getting-started.md) 的 2.4。
 3. 按安装路线落位：bundle 路线重挂 bundle（`plugin_manager` 关→开）；物化路线重跑 `node install.mjs`（`--dry-run` 先看）。
 4. 重启 DSH，确认预设卡片无「加载失败」红字。
 5. **真实冒烟**：`relay action=providers` + `relay_spawn role=pm`，期望 `status:spawned` / `transport:subagent`。
 
-⚠️ 检查器只做静态比对（行列表、包存在、`SubagentStartRequest` 顶层字段、`agentTeams` 任务板方法），**不运行真实会话**；`startActivation ... TypeError` 这类契约漂移只能在冒烟里发现。
+⚠️ 人工对照也只能发现行列表漂移，**不运行真实会话**；`startActivation ... TypeError` 这类契约漂移只能在冒烟里发现。
 
 ### 5.3 重启（什么时候必须重启）
 
@@ -143,18 +141,17 @@
 
 ### 5.4 回滚 / 卸载
 
-- **回滚插件包**：用上一版包目录覆盖安装（bundle 路线重新 `install_bundle`；物化路线重跑 `node install.mjs`）→ 重启 DSH → 跑 `check-host-contract.mjs` + 真实冒烟。
+- **回滚插件包**：用上一版包目录覆盖安装（bundle 路线重新 `install_bundle`；物化路线重跑 `node install.mjs`）→ 重启 DSH → 确认预设卡片无红字 + 真实冒烟。
 - **卸载**：
   - 物化路线：`node install.mjs --uninstall` —— 只撤 `<profile>/cordis.patch.yml` 受管段，包文件/旧目录留档不动。
   - bundle 路线：`dsh plugin --profile <profile> remove dsh-dev-workflow`。
-- **回滚 DSH 宿主**：契约漂移（`startActivation` 形状不符）且暂不改插件时，把宿主退回 **0.2.2-rc.5**（本包唯一对标基线），再跑检查器 + 冒烟。
+- **回滚 DSH 宿主**：契约漂移（`startActivation` 形状不符）且暂不改插件时，把宿主退回 **0.2.2-rc.5**（本包唯一对标基线），再做真实冒烟。
 - **状态文件**：`state.json` 加载即迁移旧键（先备份 `state.json.bak-<ts>`，幂等，失败不写盘）；`profiles.json`/`state.json` 都在 `~/.dsh` 工作区外，回滚/换包前由**用户**自行备份 `${DSH_HOME:-~/.dsh}/dsh-dev-workflow/`。
 - 不要在两个安装路线之间来回切换（会留两份同 id 声明，后应用的补丁层静默覆盖）。
 
 ### 5.5 提交问题前先收集
 
-1. `node scripts/doctor.mjs --profile <profile>` 全文（PASS/WARN/FAIL + 下一步）。
-2. `node scripts/check-host-contract.mjs --require` 的退出码与 FAIL 行。
-3. `relay action=status verbose=true` 的通道 / subagent 树 / 等待图 / 健康段。
-4. 出错回执原文（保留 `status`、错误码、`nextActions`、`written`/`writeError`、`fallbackFromDirect` 等字段）。
-5. 复现的环境：宿主版本、安装路线、DSH_HOME/profile、Windows/POSIX、是否改过 `lib/` 未重启。
+1. `relay action=status verbose=true` 的通道 / subagent 树 / 等待图 / 健康段。
+2. 出错回执原文（保留 `status`、错误码、`nextActions`、`written`/`writeError`、`fallbackFromDirect` 等字段）。
+3. 复现的环境：宿主版本、安装路线、DSH_HOME/profile、Windows/POSIX、是否改过 `lib/` 未重启。
+4. 若与预设加载有关：包根 `cordis.patch.yml` 与宿主 `presets/standard.patch.yml` 的差异（人工对照）。
