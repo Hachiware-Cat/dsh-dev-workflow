@@ -278,7 +278,16 @@ function build(opts = {}) {
     presetLine: () => '人工入口预设:未装',
     presetAutoPayload: () => ({ view: '预设自动激活:—' }),
     versionState: () => ({ loaded: '0.0.3', disk: '0.0.3', mismatch: false, unverifiable: false }),
-    kickoffPrompt: () => '开工指令',
+    kickoffPrompt: (role, goal, profile, hints) => (typeof opts.kickoffPrompt === 'function'
+      ? opts.kickoffPrompt(role, goal, profile, hints)
+      : '开工指令'),
+    /**
+     * 0.3.3:项目类型探测由 feature 注入;测试默认按 ROOT 不存在 → new。
+     * `opts.detectProjectKind` 可覆盖(返回 `{kind,evidence}`)。
+     */
+    detectProjectKind: typeof opts.detectProjectKind === 'function'
+      ? opts.detectProjectKind
+      : (root) => ({ kind: 'new', evidence: [], root: String(root) }),
     renderInitialState: () => '# 流程状态',
     afterSpawn: () => {},
     rootHintFor: () => '',
@@ -2803,6 +2812,239 @@ test('0.3.2 kickoff:goal 指纹变化才开新轮并清旧批准;同 goal/空 go
     assert.equal(empty.requirementCycle, undefined)
     assert.equal(h.slot.requirementCycle.id, 2)
     assert.match(String(second.note), /需求轮次:第2轮/)
+  } finally { h.cleanup() }
+})
+
+// ── 0.3.3 阶段1:kickoff auto=true(一句话开工)────────────────────────────────
+//
+// 口径:auto 只是"按需求轮次自动决定派谁",**不绕过需求门**、**不自动续跑**:
+//   · 当前轮未批准(含旧轮批准)→ 只派协调者+arch;
+//   · 当前轮已批准 / skipped / track / off → 全档;
+//   · 显式 roles 完全按现有逻辑(coordinator 缺则补,autoMode=explicit)。
+
+/** 含生产角色 be/fe 的档案(基线档案只有 pm/arch/qa)。 */
+function profileWithProduction(over = {}) {
+  return makeProfile(Object.assign({
+    roles: [
+      ...makeProfile().roles,
+      { id: 'be', label: '③ 后端开发', readonly: false, persona: 'be' },
+      { id: 'fe', label: '③ 前端开发', readonly: false, persona: 'fe' },
+    ],
+  }, over))
+}
+
+/** 第 1 轮已批准的项目槽(approval 与 requirement 都指向第 1 轮)。 */
+function seedApprovedCycle1(h, goal = '需求A') {
+  h.slot.requirementCycle = {
+    id: 1, goalDigest: goalDigest(goal), goalText: goal, startedAt: '2026-01-01 00:00:00',
+    approvedDigest: 'd1', approvedAt: '2026-01-01 00:00:00', approvedBy: 'user',
+  }
+  h.slot.requirement = {
+    digest: 'd1', at: '2026-01-01 00:00:00', by: 'user', cycleId: 1,
+    docPath: 'docs/workflow/项目经理.md',
+  }
+}
+
+const APPROVED_CYCLE_REQ = {
+  state: 'approved', locked: false,
+  approval: { digest: 'd1', at: '2026-01-01 00:00:00', by: 'user', cycleId: 1 },
+  doc: { chars: 12, digest: 'd1' }, digestWas: 'd1', digestNow: 'd1', restored: false,
+}
+
+test('0.3.3 kickoff auto:当前轮未批准 → 只派协调者+arch(不含 be/fe),回执 auto 字段齐全', async () => {
+  const calls = []
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: UNREGISTERED_REQ,
+    detectProjectKind: () => ({ kind: 'existing', evidence: ['README.md', 'src'], root: ROOT }),
+    spawn: (arg) => {
+      calls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(h, { action: 'kickoff', goal: '从零做一个待办应用', auto: true })
+    assert.equal(res.status, 'ok', res.note)
+    assert.deepEqual(calls, ['pm', 'arch'], '未批准只派协调者+架构,不派生产角色')
+    assert.equal(res.auto, true)
+    assert.equal(res.autoMode, 'gate')
+    assert.deepEqual(res.autoRoles, ['pm', 'arch'])
+    assert.deepEqual(res.projectKind, { kind: 'existing', evidence: ['README.md', 'src'] })
+    assert.equal(res.rolesDefaulted, true)
+    // note/render 必须点明"批准后再执行同一条命令",且不能写成自动续跑
+    assert.match(String(res.note), /自动开工/)
+    assert.match(String(res.note), /同一条命令/)
+    assert.match(String(res.note), /不自动续跑/)
+    const text = render(h, res)
+    assert.match(text, /自动开工:autoMode=gate/)
+    assert.match(text, /项目类型=存量项目\(证据:README\.md、src\)/)
+    assert.match(text, /自动角色:@pm\/@arch/)
+    assert.match(text, /不是自动续跑/)
+    assert.equal(/默认\*\*只派协调者\*\*(D-6)/.test(text), false, 'auto 不能渲染成 D-6 默认范围')
+  } finally { h.cleanup() }
+})
+
+test('0.3.3 kickoff auto:当前轮已批准 → 全档角色;新 goal 开新轮后又只派 pm/arch', async () => {
+  const calls = []
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: APPROVED_CYCLE_REQ,
+    spawn: (arg) => {
+      calls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    seedApprovedCycle1(h)
+    const full = await call(h, { action: 'kickoff', goal: '需求A', auto: true })
+    assert.equal(full.status, 'ok', full.note)
+    assert.deepEqual(calls, ['pm', 'arch', 'qa', 'be', 'fe'], '当前轮已批准 → 全档(协调者在前)')
+    assert.equal(full.autoMode, 'continue')
+    assert.deepEqual(full.autoRoles, ['pm', 'arch', 'qa', 'be', 'fe'])
+
+    // 新 goal → 第 2 轮,旧批准作废 → auto 退回 gate
+    calls.length = 0
+    const next = await call(h, { action: 'kickoff', goal: '需求B', auto: true })
+    assert.equal(next.status, 'ok', next.note)
+    assert.equal(next.requirementCycle.id, 2)
+    assert.equal(next.requirementCycle.changed, true)
+    assert.equal(next.autoMode, 'gate')
+    assert.deepEqual(calls, ['pm', 'arch'], '新轮未批准 → 又只派协调者+架构')
+    assert.deepEqual(next.autoRoles, ['pm', 'arch'])
+    assert.match(String(next.note), /需求轮次:第2轮/)
+  } finally { h.cleanup() }
+})
+
+test('0.3.3 kickoff auto:旧轮批准不算(locked);skipped/track/off 才算 unlocked', async () => {
+  // ① 门判 approved,但批准登记在第 1 轮、当前是第 2 轮 → 视为 locked
+  const staleCalls = []
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: APPROVED_REQ,
+    spawn: (arg) => {
+      staleCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: 'x' }
+    },
+  })
+  try {
+    seedApprovedCycle2StaleApproval(h)
+    const res = await call(h, { action: 'kickoff', goal: '需求B', auto: true })
+    assert.equal(res.status, 'ok', res.note)
+    assert.equal(res.autoMode, 'gate', '旧轮批准不能把生产角色带进新轮')
+    assert.deepEqual(staleCalls, ['pm', 'arch'])
+  } finally { h.cleanup() }
+
+  // ② skipped(approval=skip 逃生阀)→ unlocked → 全档
+  const skipCalls = []
+  const skipReq = { state: 'skipped', locked: false, approval: null, doc: { chars: 0 }, digestWas: '', digestNow: '', restored: false }
+  const h2 = build({
+    profile: profileWithProduction(),
+    requirement: skipReq,
+    spawn: (arg) => {
+      skipCalls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: 'x' }
+    },
+  })
+  try {
+    const res = await call(h2, { action: 'kickoff', goal: '跳过确认直接干', auto: true })
+    assert.equal(res.autoMode, 'continue')
+    assert.deepEqual(skipCalls, ['pm', 'arch', 'qa', 'be', 'fe'])
+  } finally { h2.cleanup() }
+})
+
+/** 第 2 轮 + 批准记录属于第 1 轮(旧轮批准)。 */
+function seedApprovedCycle2StaleApproval(h) {
+  h.slot.requirementCycle = {
+    id: 2, goalDigest: goalDigest('需求B'), goalText: '需求B', startedAt: '2026-01-01 00:00:00',
+    approvedDigest: 'd2', approvedAt: '2026-01-01 00:00:00', approvedBy: 'user',
+  }
+  h.slot.requirement = {
+    digest: 'd2', at: '2026-01-01 00:00:00', by: 'user', cycleId: 1,
+    docPath: 'docs/workflow/项目经理.md',
+  }
+}
+
+test('0.3.3 kickoff auto:显式 roles 优先 → autoMode=explicit,派发范围完全按现有逻辑', async () => {
+  const calls = []
+  const hintRoles = []
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: UNREGISTERED_REQ,
+    kickoffPrompt: (role) => {
+      hintRoles.push(String(role))
+      return `prompt-${role}`
+    },
+    spawn: (arg) => {
+      calls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+  })
+  try {
+    const res = await call(h, { action: 'kickoff', goal: '只要后端', auto: true, roles: ['be'] })
+    assert.equal(res.status, 'ok', res.note)
+    // 现有逻辑:显式 roles 里没有协调者 → 补到最前,生产角色 @be 由需求门自己拦(本用例 spawn 是桩)
+    assert.deepEqual(calls, ['pm', 'be'])
+    assert.equal(res.auto, true)
+    assert.equal(res.autoMode, 'explicit')
+    assert.deepEqual(res.autoRoles, ['pm', 'be'], 'autoRoles 必须等于实际派发名单')
+    assert.equal(res.rolesDefaulted, false)
+    assert.deepEqual(hintRoles, ['pm', 'be'])
+  } finally { h.cleanup() }
+})
+
+test('0.3.3 kickoff auto:只有 auto=true 才追加 hints;手动 kickoff 提示词/回执不变', async () => {
+  const calls = []
+  const hintsByRole = {}
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: UNREGISTERED_REQ,
+    spawn: (arg) => {
+      calls.push(String((arg && arg.role) || ''))
+      return { status: 'spawned', agentId: `agent-${arg && arg.role}` }
+    },
+    kickoffPrompt: (role, goal, profile, hints) => {
+      hintsByRole[String(role)] = hints
+      return '开工指令'
+    },
+  })
+  try {
+    // 手动 kickoff(无 auto):hints 必须是 undefined,回执没有 auto 字段
+    const manual = await call(h, { action: 'kickoff', goal: '手动开工' })
+    assert.equal(manual.auto, undefined)
+    assert.equal(manual.autoMode, undefined)
+    assert.equal(manual.projectKind, undefined)
+    assert.equal(hintsByRole.pm, undefined, '手动 kickoff 不得传 hints')
+
+    // auto:每个角色都拿到公共/项目 + 角色专属 hints
+    hintsByRole.pm = undefined
+    hintsByRole.arch = undefined
+    await call(h, { action: 'kickoff', goal: '自动开工', auto: true })
+    const pm = hintsByRole.pm || []
+    const arch = hintsByRole.arch || []
+    assert.ok(pm.some((x) => x.includes('【自动开工】')), pm.join('|'))
+    assert.ok(pm.some((x) => x.includes('不要询问档案/引擎/写作用域')), pm.join('|'))
+    assert.ok(pm.some((x) => x.startsWith('新项目:')), '测试默认探测 new → 新项目提示')
+    assert.ok(pm.some((x) => x.includes('需求未确认前不要派生产角色')), pm.join('|'))
+    assert.equal(pm.some((x) => x.includes('设计/盘点')), false, 'pm 不该拿 arch 的 hint')
+    assert.ok(arch.some((x) => x.includes('需求确认前先做可并行的设计/盘点')), arch.join('|'))
+    assert.equal(arch.some((x) => x.includes('写完需求稿')), false, 'arch 不该拿 pm 的 hint')
+  } finally { h.cleanup() }
+})
+
+test('0.3.3 kickoff auto:存量项目提示语按探测结果切换', async () => {
+  const hintsByRole = {}
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: UNREGISTERED_REQ,
+    detectProjectKind: () => ({ kind: 'existing', evidence: ['AGENTS.md'] }),
+    spawn: () => ({ status: 'spawned', agentId: 'x' }),
+    kickoffPrompt: (role, goal, profile, hints) => { hintsByRole[String(role)] = hints; return 'p' },
+  })
+  try {
+    await call(h, { action: 'kickoff', goal: '改已有系统', auto: true })
+    const pm = hintsByRole.pm || []
+    assert.ok(pm.some((x) => x.startsWith('存量项目:') && x.includes('最小改动与兼容边界')), pm.join('|'))
+    assert.equal(pm.some((x) => x.startsWith('新项目:')), false)
   } finally { h.cleanup() }
 })
 

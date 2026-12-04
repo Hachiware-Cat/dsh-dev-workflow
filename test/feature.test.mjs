@@ -21,6 +21,7 @@ import {
   activeProfileWarning,
   apply,
   formatPresetLine,
+  kickoffPrompt,
   libDigestFor,
   makePresetCache,
   normalizePresetRows,
@@ -277,7 +278,7 @@ function fakeApplyCtx() {
     skills: { registerProvider: () => () => {} },
     agentPresets: { list: async () => [{ id: 'dsh-dev-workflow', name: '工作流模式' }] },
     agents: { get: () => null, roots: () => [], currentInitiator: () => null },
-    subagents: { list: () => ['spawn'], getProvider: () => undefined, sendMessage: async () => 'm', startActivation: async () => ({ childId: 'c' }) },
+    subagents: { list: () => ['spawn'], getProvider: (n) => (n === 'spawn' ? { name: 'spawn', capabilities: {} } : undefined), sendMessage: async () => 'm', startActivation: async () => ({ childId: 'c' }) },
     sessionProjections: { stateOf: () => 'dsh-dev-workflow' },
     agentTeams: undefined,
   }
@@ -619,3 +620,74 @@ test('0.3.1 L1:守卫自身抛错 fail-open(next 仍执行,留 logger.warn)', as
     assert.ok(h.logs.warn.some((m) => /写隔离守卫异常/.test(m) && /guard-boom/.test(m)), h.logs.warn.join('\n'))
   } finally { env.restore() }
 })
+
+// ── 0.3.3 阶段1:kickoffPrompt 第 4 参 hints + detectProjectKind 注入 ───────
+
+test('0.3.3 kickoffPrompt:第 4 参 hints 追加到末尾(数组/单串/空过滤);不传时逐字不变', () => {
+  const profile = { coordinator: 'pm', roles: [{ id: 'pm', label: '① 项目经理' }] }
+  const old = kickoffPrompt('pm', '一句话需求', profile)
+  assert.equal(old.split('\n').length, 3, '不传 hints 仍是原来的三行')
+  assert.match(old, /^【开工】你是 ① 项目经理\(@pm\)。/)
+  assert.match(old, /本次目标:一句话需求/)
+  // 旧调用各形状都不改变输出
+  assert.equal(kickoffPrompt('pm', '一句话需求', profile, undefined), old)
+  assert.equal(kickoffPrompt('pm', '一句话需求', profile, null), old)
+  assert.equal(kickoffPrompt('pm', '一句话需求', profile, []), old)
+  assert.equal(kickoffPrompt('pm', '一句话需求', profile, ''), old)
+  // 数组:空/空白项过滤,保留顺序,追加到末尾
+  assert.equal(kickoffPrompt('pm', '一句话需求', profile, ['A', '', '   ', 'B']), `${old}\nA\nB`)
+  // 单个字符串也接受
+  assert.equal(kickoffPrompt('pm', '一句话需求', profile, '一句话提示'), `${old}\n一句话提示`)
+  // 角色 label 查找不到时回落到角色 id,不抛
+  assert.match(kickoffPrompt('be', '', { roles: [] }, []), /@be/)
+})
+
+test('0.3.3 装配:relay kickoff auto=true 真实走 detectProjectKind 注入 + hints 进子会话 prompt', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-kickoff-auto-'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-kickoff-home-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    // 存量项目标记:探测应给出 existing,并把提示换成"存量项目"口径
+    fs.writeFileSync(path.join(root, 'AGENTS.md'), '# 项目档案\n', 'utf8')
+    const h = fakeWriteCtx(root)
+    apply(h.ctx, { stateStore: 'memory' })
+    const specs = []
+    h.ctx.get('subagents').startActivation = async (spec) => {
+      specs.push(spec)
+      return { childId: `kickoff-child-${specs.length}`, name: spec && spec.name }
+    }
+    const relayTool = h.registered.find((t) => t.name === 'relay')
+    assert.ok(relayTool, 'apply 必须注册 relay')
+    const res = await relayTool.execute(
+      { action: 'kickoff', goal: '做一个记账应用', auto: true, root },
+      { agent: h.main, signal: new AbortController().signal },
+    )
+    assert.equal(res.status, 'ok', String(res.note))
+    // ① detectProjectKind 已注入 rt(不是 relay 自己读盘):回执带真实探测结果
+    assert.equal(res.auto, true)
+    assert.equal(res.autoMode, 'gate', '需求文档不存在 → 门锁定 → 只派协调者+架构')
+    assert.deepEqual(res.projectKind, { kind: 'existing', evidence: ['AGENTS.md'] })
+    assert.deepEqual(res.autoRoles, ['pm', 'arch'])
+    assert.deepEqual(specs.map((s) => s.label), ['pm', 'arch'], '未批准不派 be/fe/qa')
+    // ② hints 通过 kickoffPrompt 第 4 参进了子会话 prompt
+    const pmPrompt = specs[0].prompt[0].text
+    assert.match(pmPrompt, /【自动开工】/)
+    assert.match(pmPrompt, /不要询问档案\/引擎\/写作用域/)
+    assert.match(pmPrompt, /存量项目:先读 AGENTS\/README\/现有代码与测试/)
+    assert.match(pmPrompt, /需求未确认前不要派生产角色/)
+    const archPrompt = specs[1].prompt[0].text
+    assert.match(archPrompt, /需求确认前先做可并行的设计\/盘点/)
+    // ③ 回执/render 明确"批准后同一条命令继续",不承诺自动续跑
+    assert.match(String(res.note), /同一条命令/)
+    const rendered = relayTool.output.render({}, res)[0].text
+    assert.match(rendered, /自动开工:autoMode=gate/)
+    assert.match(rendered, /不是自动续跑/)
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+    try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+})
+

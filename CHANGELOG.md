@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.3 (2026-12-04) — 一句话自动开工(阶段 1)
+
+### 新能力
+
+- **预设约定**:主会话收到开发请求时直接 `relay action=kickoff goal="<用户原话>" auto=true`,不先问档案/引擎/写作用域;`.active` 只在用户明确要 `stateName=`/`profile=`/`off`/`approval=skip`/`writeIsolation=` 时才需要。
+- **`kickoff auto=true`**:
+  - 自动探测项目类型(启发式:`AGENTS.md`/`README.md`/`package.json`/`pyproject.toml`/`src`/`test`/`docs/workflow` 等;只作提示/回执证据,不是安全边界);
+  - 未显式传 `roles` 时:**当前需求轮未批准 → 只派协调者+架构**;**已批准 → 全档角色**(含 qa);显式 `roles` 优先;
+  - 回执 `auto/autoMode/autoRoles/projectKind`;kickoffPrompt 加自动开工提示(项目类型/需求确认/架构并行)。
+- **阶段 1 不自动续跑**:批准后需主会话再执行同一条 `goal+auto=true`;未动 engine/自动推进。
+
+### 兼容与边界
+
+- **手动 kickoff(无 auto)行为完全不变**(D-6 默认只协调者;hints 不注入)。
+- 需求轮次继续生效:新 goal 开新轮 → auto 回到只派 pm/arch,确认后再继续。
+- 项目类型识别是启发式;纯数据/文档目录可能判 `new`,只影响提示。
+- preset 指令是模型约定;模型仍可能追问设置,插件只保证 `auto=true` 的行为。
+- **D-7 不绕过**:auto 在未批准轮不派生产角色;显式 roles 带 gated 角色仍由 spawn 门拦截。
+
+### 测试与门禁
+
+- 全量 **573/573**;`measure-tokens`:active **8130 B / 8704 B(93.4%,预算 8→8.5KB)**、技能 5394 B、脚手架 3173 token。
+- `check-host-contract`/`check-docs`/`check-roadmap`/`sync-preset`/`preflight` 全绿;本地 commit/tag,未推送。
+
 ## 0.3.2 (2026-12-04) — 需求轮次:同一会话每次新需求都重新确认
 
 ### 破坏性变更
