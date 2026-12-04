@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0 (2026-12-04) — 阶段 2:批准后自动续跑
+
+### 新能力
+
+- **`autoFlow`(项目级自动流)**:`kickoff auto=true` 有角色成功后 → `slot.autoFlow={enabled:true,goal,goalDigest,startedAt,halted:false}` + `engine.running`(`optIn:'autoFlow'`);**不需要 `.active engine=on`**,仍受 `profile.engine!==false`、`.active off/unreadable`、engine 预算、D-7 硬停约束。
+- **批准后自动续跑**:`workflow_state action=approve` 成功后,下一次工具事件 tick 按 phase 自动派下一阶段角色(arch→be/fe、be/fe→qa;qa→done 无候选即停);无需第二条 kickoff。engine tick 允许 `paused_on_requirement_gate` 在批准后重试。
+- **控制**:`engine off` 关闭 autoFlow;`engine halt` 停止并置 `autoFlow.halted=true`(粘性,手动 `engine on` 不解除;恢复用新的 `kickoff auto=true`);切档/archive/deactivate 关闭自动流。
+- **状态**:`relay status`/`workflow_state status` 显示 `autoFlow:{enabled,halted,goal,budget}` + engine 状态/来源。
+
+### 边界/决策
+
+- 不自动 approve/bypass/interrupt/archive;QA 仍静态;liveness 仍按需;`writeIsolation` 档位不变(建议 enforce)。
+- `autoFlow` 到 `done` 后保持 enabled 但 idle,不自动停;需 halt/off/archive 或新 kickoff。
+- 跨实例合并:同起跑 `enabled=true` 优先;同轮 `halted` 粘性(安全)。
+- 手动 kickoff/手动 `engine on` 旧语义不变。
+
+### 测试与门禁
+
+- 全量 **596/596**;`measure-tokens`:active **8170 B / 8704 B(93.9%)**、技能 5394 B、脚手架 3183 token。
+- `preflight`(契约/Token/快照/路线/文档/链接)全绿;本地 commit/tag,未推送。
+
 ## 0.3.3 (2026-12-04) — 一句话自动开工(阶段 1)
 
 ### 新能力

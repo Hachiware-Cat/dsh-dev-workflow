@@ -1272,6 +1272,126 @@ test('WP-24 engine 合并:按 updatedAt 新者保真(不改回旧状态),单调�
   assert.equal(C.state.projects['r:/p'].engine.rounds, 2)
 })
 
+// ── 0.4.0 / 阶段2:自动续跑状态(槽字段 autoFlow) ──────────────────────────
+
+test('0.4.0 autoFlow:newSlot 默认关;旧槽缺省静默;坏形状复位并记 fixup;脏值归一', () => {
+  const fresh = newSlot()
+  assert.deepEqual(fresh.autoFlow, {
+    enabled: false, goal: '', goalDigest: '', startedAt: '', halted: false, lastTickAt: '', lastError: '',
+  })
+  // 旧槽(盘上没有 autoFlow)是兼容,不是形状异常
+  const old = normalizeSlot({ project: 'R' })
+  assert.deepEqual(old.slot.autoFlow, fresh.autoFlow)
+  assert.equal(old.fixups.indexOf('autoFlow'), -1)
+  // 非对象 → 复位为默认并点名(null/undefined 视为缺省,不点名)
+  const bad = normalizeSlot({ project: 'R', autoFlow: 'on' })
+  assert.equal(bad.slot.autoFlow.enabled, false)
+  assert.ok(bad.fixups.includes('autoFlow'))
+  assert.equal(normalizeSlot({ project: 'R', autoFlow: null }).fixups.includes('autoFlow'), false)
+  // 部分字段/脏值:enabled/halted 只认严格 true,计数/字符串归一,未知字段丢弃
+  const partial = normalizeSlot({
+    project: 'R',
+    autoFlow: {
+      enabled: 'yes', halted: 1, goal: '做记账', goalDigest: 'd1', startedAt: '2026-12-04 10:00:00',
+      lastTickAt: '2026-12-04 10:01:00', lastError: 'x', extra: 'drop',
+    },
+  })
+  assert.equal(partial.slot.autoFlow.enabled, false)
+  assert.equal(partial.slot.autoFlow.halted, false)
+  assert.equal(partial.slot.autoFlow.goal, '做记账')
+  assert.equal(partial.slot.autoFlow.lastError, 'x')
+  assert.equal(Object.prototype.hasOwnProperty.call(partial.slot.autoFlow, 'extra'), false)
+  // 归一幂等
+  assert.deepEqual(normalizeSlot(partial.slot).slot.autoFlow, partial.slot.autoFlow)
+})
+
+test('0.4.0 autoFlow 参与空槽判定:开启/急停/起跑过的槽不被空槽 TTL 回收', () => {
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { autoFlow: { enabled: false } })), true, '默认关仍是空槽')
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { autoFlow: { enabled: true } })), false)
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { autoFlow: { enabled: false, halted: true } })), false)
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { autoFlow: { enabled: false, goal: '需求A' } })), false)
+  assert.equal(isEmptySlot(Object.assign(newSlot(), { autoFlow: { enabled: false, startedAt: '2026-12-04 10:00:00' } })), false)
+})
+
+test('0.4.0 autoFlow 合并:startedAt 较新者胜出;同起跑 enabled=true 优先;同轮 halt 不被合并复活', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
+  const sa = A.slotOf('r:/p', 'standard')
+  sa.autoFlow = {
+    enabled: true, goal: '旧目标', goalDigest: 'd-old', startedAt: '2026-01-01 00:00:00',
+    halted: false, lastTickAt: '', lastError: '',
+  }
+  assert.equal(A.save(), true)
+
+  const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
+  const sb = B.slotOf('r:/p', 'standard')
+  // B 起跑更新的一轮(startedAt 更晚)——合并必须保留新起跑,不被 A 的旧镜像改回
+  sb.autoFlow = {
+    enabled: true, goal: '新目标', goalDigest: 'd-new', startedAt: '2026-01-02 00:00:00',
+    halted: false, lastTickAt: '2026-01-02 00:01:00', lastError: '',
+  }
+  assert.equal(B.save(), true)
+
+  const sa2 = A.slotOf('r:/p', 'standard')
+  sa2.autoFlow = Object.assign({}, sa2.autoFlow, { lastError: 'local' })
+  assert.equal(A.save(), true)
+  let disk = readDisk(dir).projects['r:/p'].autoFlow
+  assert.equal(disk.goal, '新目标', 'startedAt 较新者胜出')
+  assert.equal(disk.goalDigest, 'd-new')
+  assert.equal(disk.startedAt, '2026-01-02 00:00:00')
+  assert.equal(disk.enabled, true)
+
+  // 同一 startedAt:两侧都改了记录(enabled 不同)→ enabled=true 优先(明确口径)
+  const C = make(dir, 'C'); C.load(); C.state.boot = 'C'
+  const sc = C.slotOf('r:/p', 'standard')
+  sc.autoFlow = Object.assign({}, sc.autoFlow, { enabled: false, lastError: '关了' })
+  assert.equal(C.save(), true)
+  const D = make(dir, 'D'); D.load(); D.state.boot = 'D'
+  const sd = D.slotOf('r:/p', 'standard')
+  sd.autoFlow = Object.assign({}, sd.autoFlow, { enabled: true, lastTickAt: '2026-01-02 00:02:00' })
+  assert.equal(D.save(), true)
+  const c2 = C.slotOf('r:/p', 'standard')
+  c2.autoFlow = Object.assign({}, c2.autoFlow, { enabled: false, lastError: '又关了' })
+  assert.equal(C.save(), true)
+  disk = readDisk(dir).projects['r:/p'].autoFlow
+  assert.equal(disk.enabled, true, '同 startedAt 并发:enabled=true 优先(不静默复活/丢失开启信号)')
+})
+
+test('0.4.0 autoFlow 合并:同轮 halt 是粘性的(不被并发 tick 复活);新起跑可重开', () => {
+  const dir = tmpDir()
+  const A = make(dir, 'A'); A.load(); A.state.boot = 'A'
+  const sa = A.slotOf('r:/p', 'standard')
+  sa.autoFlow = {
+    enabled: true, goal: '需求A', goalDigest: 'dA', startedAt: '2026-01-01 00:00:00',
+    halted: false, lastTickAt: '', lastError: '',
+  }
+  assert.equal(A.save(), true)
+
+  const B = make(dir, 'B'); B.load(); B.state.boot = 'B'
+  const sb = B.slotOf('r:/p', 'standard')
+  sb.autoFlow = Object.assign({}, sb.autoFlow, { halted: true, lastError: '连续失败' })
+  assert.equal(B.save(), true)
+
+  // A 的旧镜像是"未停 + 晚一点的 tick":合并后必须仍是 halted(安全标记粘性)
+  const sa2 = A.slotOf('r:/p', 'standard')
+  sa2.autoFlow = Object.assign({}, sa2.autoFlow, { lastTickAt: '2026-01-01 00:05:00' })
+  assert.equal(A.save(), true)
+  let disk = readDisk(dir).projects['r:/p'].autoFlow
+  assert.equal(disk.halted, true, '同 startedAt 下任一侧 halted → 合并后 halted')
+  assert.ok(String(disk.lastError) !== '')
+
+  // 新 kickoff auto(startedAt 更新,halted=false)可以重开:新起跑胜过旧轮的安全标记
+  const C = make(dir, 'C'); C.load(); C.state.boot = 'C'
+  const sc = C.slotOf('r:/p', 'standard')
+  sc.autoFlow = Object.assign({}, sc.autoFlow, {
+    goal: '需求B', goalDigest: 'dB', startedAt: '2026-01-02 00:00:00', halted: false, lastError: '',
+  })
+  assert.equal(C.save(), true)
+  disk = readDisk(dir).projects['r:/p'].autoFlow
+  assert.equal(disk.halted, false, '新起跑(startedAt 更新)重置 halted')
+  assert.equal(disk.goal, '需求B')
+})
+
 // ── 0.3.1 / D-26:单写者租约(槽字段 writeLease) ─────────────────────────────
 
 test('0.3.1 writeLease:newSlot 默认 null;旧槽缺省静默;坏形状复位 null 并记 fixup', () => {

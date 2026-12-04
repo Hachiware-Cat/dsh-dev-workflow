@@ -1278,3 +1278,58 @@ test('0.3.2 status:第 2 轮起,状态文档里的旧机读标记不能复活旧
   assert.equal(st.requirementCycle.approved, false, '恢复标记只对第 1 轮有效')
   assert.match(String(st.requirementView), /批准属于上一轮/)
 })
+
+// ── 0.4.0 / 阶段2:status 呈现自动续跑(autoFlow) ────────────────────────────
+
+test('0.4.0 status:带 autoFlow 摘要(enabled/halted/goal/budget),不需要 .active engine=on;渲染不刷屏', async () => {
+  const { rt, slot } = makeRt({ files: { [ACTIVE_REL]: 'active\n', [STATE_REL]: baseStateDoc } })
+  slot.autoFlow = {
+    enabled: true, goal: '做记账应用', goalDigest: 'd1', startedAt: '2026-12-04 10:00:00',
+    halted: false, lastTickAt: '2026-12-04 10:01:00', lastError: '',
+  }
+  const tools = createStateTools({ rt })
+  const st = await call(tools, 'status', { root: '/proj' }, {})
+  assert.equal(st.autoFlow.enabled, true)
+  assert.equal(st.autoFlow.halted, false)
+  assert.equal(st.autoFlow.goal, '做记账应用')
+  assert.equal(st.autoFlow.budget.maxSpawnsPerStep, 2)
+  assert.equal(st.autoFlow.budget.maxActionsPerStep, 3)
+  assert.equal(st.autoFlow.optIn.ok, true, '.active 没有 engine=on,autoFlow 仍放行')
+  const text = tools.renderState(st)[0].text
+  assert.match(text, /自动续跑:✓ 开启/)
+  assert.match(text, /做记账应用/)
+  assert.match(text, /最近 tick=2026-12-04 10:01:00/)
+  // halted:保留 enabled,渲染"已停(halted)"
+  slot.autoFlow = Object.assign({}, slot.autoFlow, { halted: true })
+  const stHalted = await call(tools, 'status', { root: '/proj' }, {})
+  assert.equal(stHalted.autoFlow.halted, true)
+  assert.equal(stHalted.autoFlow.enabled, true)
+  assert.match(tools.renderState(stHalted)[0].text, /自动续跑:⏸ 已停\(halted\)/)
+  // engine off 后:enabled=false,goal 仍留作审计,渲染 ✗ 关 + 原因
+  slot.autoFlow = Object.assign({}, slot.autoFlow, { halted: false, enabled: false })
+  const stOff = await call(tools, 'status', { root: '/proj' }, {})
+  assert.equal(stOff.autoFlow.enabled, false)
+  const offText = tools.renderState(stOff)[0].text
+  assert.match(offText, /自动续跑:✗ 关/)
+  assert.match(offText, /autoflow_off/)
+})
+
+test('0.4.0 status:未激活分支也带 autoFlow 默认摘要;旧槽(没有 autoFlow)安全', async () => {
+  // 未激活(没有 .active / 状态文档):status 仍回结构化 autoFlow
+  const env = makeRt({})
+  env.slot.autoFlow = {
+    enabled: true, goal: 'g', goalDigest: 'd', startedAt: '2026-12-04 10:00:00',
+    halted: false, lastTickAt: '', lastError: '',
+  }
+  const st = await call(createStateTools({ rt: env.rt }), 'status', { root: '/proj' }, {})
+  assert.equal(st.status, 'inactive')
+  assert.equal(st.autoFlow.enabled, true)
+  assert.equal(st.autoFlow.goal, 'g')
+  // 旧槽(没有 autoFlow):默认关 + 预算字段齐全,且不抛
+  const fresh = makeRt({})
+  const st2 = await call(createStateTools({ rt: fresh.rt }), 'status', { root: '/proj' }, {})
+  assert.equal(st2.autoFlow.enabled, false)
+  assert.equal(st2.autoFlow.halted, false)
+  assert.equal(st2.autoFlow.goal, '')
+  assert.equal(st2.autoFlow.budget.failuresBeforeHalt, 2)
+})

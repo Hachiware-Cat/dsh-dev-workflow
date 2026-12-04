@@ -1,8 +1,8 @@
-# 工具参考与约束（dsh-dev-workflow 0.3.3）
+# 工具参考与约束（dsh-dev-workflow 0.4.0）
 
 > 本册是完整手册的「参考」分册：**4 个工具面的 action/参数/回执与错误码、随包技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界**。
 > 第一次装、第一次跑看 [getting-started.md](./getting-started.md)；回执报错先看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.3.3**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
+> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.4.0**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
 
 ## 一、工具面总览（4 个）
 
@@ -26,7 +26,7 @@
 | `engine` | **自动引擎(默认关)**：`engineState=status`(只读)/`on`(启用,需 `.active engine=on` 且档案 `engine!==false`)/`off`/`halt`(急停)/`step`(推进一轮)。on/off/halt/step 仅协调者/主会话;遇 D-7 需求门置 `paused_on_requirement_gate` 并停,等待用户确认 + `workflow_state action=approve` 后再 `step`;引擎永不调用 approve/bypass;每 step ≤3 动作、≤2 spawn,连续 2 次失败 halt |
 | **`kickoff`** | 一句话开工：确保激活→按档案 `kickoffRoles`（默认只协调者）→插件直写初始 `流程状态.md`（失败才回全文）；`roles=["all"]` 或显式列表才一次派齐 |
 | `help` | **一页示例**：15 个业务 action 各一行，不解析项目根/档案/激活门；任何状态可用 |
-| `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）、写隔离 `writeIsolation:{mode,lease}`、需求轮次 `requirementCycle`；不释放/不落盘；`verbose=true` 出全量 |
+| `status` | **只读**看通道、subagent 树、任务板、等待图（含 `expired`）、绑定（含悬空绑定 `staleBindings`）、未确认消息 `pendingAcks`、熔断、投递/活动统计、激活来源、私有状态健康度（`health:store/profiles/team/skills`）、写隔离 `writeIsolation:{mode,lease}`、需求轮次 `requirementCycle`、自动流 `autoFlow`；不释放/不落盘；`verbose=true` 出全量 |
 | `profile` | 查当前档案+可用；带 `profile=<id>` 则切换。**有旧角色/等待/熔断桶时必须 `confirm=true` 才执行**（解绑旧角色、释放等待、清熔断桶、interrupt 旧会话；不回退）；切档后主动失效技能目录缓存 |
 | `ledger` | **插件直写**台账全文（失败才回全文；传 `sinceSeq` 的增量视图落盘失败时**不回**全文）；带 `sinceSeq=<上次 lastSeq>` 只是**增量显示**，落盘仍全量 |
 | `release` | 释放某角色等待（`from=<角色>`，可带 `@`） |
@@ -55,7 +55,7 @@ relay action=kickoff goal="…" roles=["all"] bypass=true  # 需求未确认时�
 ```
 
 - **默认派谁（0.1.2 起可配）**：不传 `roles` 时按**档案的 `kickoffRoles`** 决定 —— 内置默认 `'coordinator'`（只派 `@pm`，不会再把 @be/@fe 在需求/架构之前放出来）；可配 `'all'`（一次派齐）或角色数组（如 `["pm","be"]`，只保留本档真实角色）；显式 `roles` 优先，`roles=["all"]` 语义不变。回执 `rolesDefaulted:true` + `kickoffRolesMode`；非法值回落 `coordinator` 并回 `kickoffRolesInvalid` 告警。
-- **`auto=true`（0.3.3 一句话开工,阶段 1）**：自动探测项目类型(启发式,仅提示/回执);未显式传 `roles` 时:**当前需求轮未批准 → 只派协调者+架构**,已批准 → 全档角色;显式 `roles` 优先;回执 `auto/autoMode/autoRoles/projectKind`。**不自动续跑**(批准后需再执行同一条 `goal+auto=true`);不绕过需求门;手动 kickoff(无 auto)行为不变。
+- **`auto=true`（0.3.3 一句话开工,0.4.0 起自动续跑）**：自动探测项目类型(启发式,仅提示/回执);未显式传 `roles` 时:**当前需求轮未批准 → 只派协调者+架构**,已批准 → 全档角色;显式 `roles` 优先;回执 `auto/autoMode/autoRoles/projectKind`。**成功后有角色成功即启动 `autoFlow`(项目级自动流)**:不经 `.active engine=on` 也允许 engine tick;`approve` 后自动按 phase 派下一阶段角色(arch→be/fe、be/fe→qa;qa→done 无候选即停)。`engine off` 关闭,`engine halt` 粘性停止(恢复用新的 `kickoff auto`);**不自动 approve/archive**,QA 仍静态;手动 kickoff 不变。
 - **幂等**：已登记跳过（`skipped`）；回执列 `spawned/skipped/failed/deferred`；**协调者必派**，自动补上 `coordinatorAdded=true`。**没有任何角色成功**（全失败 `failed` / 全被门拦 `deferred`）时顶层 `status=failed|deferred`，且**不激活、不清归档、不写初始文档、不落盘**。
 - **D-1 未确认即派活必须显式放行**:每轮需求未批准时,主会话派生产角色默认回 `bypass_required`;传 `bypass=true` 才派,并在回执 `bypassed/bypassNote`、台账「⚠️ 未确认即派活」两处红字留痕;角色子会话发起仍被门拦(`deferred`/`requirement_pending`)。
 - **`deferred` 不是失败**:受约束=非协调者、非只读、非 `@arch`;档案 `awaitRequirement: true|false` 逐角色覆盖;**不再有"已入场免检"**,以当前需求轮次是否批准为准。
@@ -348,9 +348,9 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **8130 B**（≈2.4k token） | ≤ 8.5 KB（8704 B；0.3.x 新增 engine/writeIsolation/需求轮次/auto） |
+| 工具定义（4 个工具面 active） | **8170 B**（≈2.4k token） | ≤ 8.5 KB（8704 B；0.4 autoFlow） |
 | 技能目录（24 份 description） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 `be`） | **3173 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 `be`） | **3183 token** | ≤ 3.8k token |
 | 旧名 wrapper（5 个） | **0 B**（0.2.0 已删除） | 不计 |
 | 回执样本 `status` / `load` | 784 B / 653 B | — |
 | 台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |

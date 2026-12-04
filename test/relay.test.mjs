@@ -2524,14 +2524,21 @@ test('WP-24 engine on/off/halt/step 非协调者/非主会话 → destructive_de
   } finally { h.cleanup() }
 })
 
-test('WP-24 engineTick:仅 running + opt-in 才动作;1500ms 节流;异常只 warn 不抛', async () => {
-  // ① 非 running → null
+test('WP-24 engineTick:仅可动作状态 + opt-in 才动作;1500ms 节流;异常只 warn 不抛', async () => {
+  // ① 非 running/idle/paused(off)→ null
   const spawned = []
   const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { spawned.push(arg); return { status: 'spawned' } } })
   try {
     assert.equal(await h.api.engineTick(h.exec), null)
-    h.slot.engine = { state: 'idle', updatedAt: '2026-01-01 00:00:00' }
-    assert.equal(await h.api.engineTick(h.exec), null, 'idle 不自动 tick')
+    // 0.4.0:idle 现在也允许 tick(阶段推进后自动接着派)—— 用独立 build 避免共享内存节流
+    const idleSpawned = []
+    const hIdle = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { idleSpawned.push(arg); return { status: 'spawned' } } })
+    try {
+      hIdle.slot.engine = { state: 'idle', updatedAt: '2026-01-01 00:00:00' }
+      const idle = await hIdle.api.engineTick(hIdle.exec)
+      assert.ok(idle, 'idle 可被 tick 重新推进')
+      assert.equal(idleSpawned.length, 1)
+    } finally { hIdle.cleanup() }
     // ② 槽内 lastStepAt 太新 → 节流跳过
     h.slot.engine = { state: 'running', lastStepAt: makeTS(), updatedAt: '2026-01-01 00:00:00' }
     assert.equal(await h.api.engineTick(h.exec), null, '距 lastStepAt < 1500ms 必须跳过')
@@ -2871,15 +2878,16 @@ test('0.3.3 kickoff auto:当前轮未批准 → 只派协调者+arch(不含 be/f
     assert.deepEqual(res.autoRoles, ['pm', 'arch'])
     assert.deepEqual(res.projectKind, { kind: 'existing', evidence: ['README.md', 'src'] })
     assert.equal(res.rolesDefaulted, true)
-    // note/render 必须点明"批准后再执行同一条命令",且不能写成自动续跑
+    // 0.4.0 阶段2:note/render 点明"批准后自动续跑",且引擎不会 approve/bypass(auto 仍不绕门)
     assert.match(String(res.note), /自动开工/)
-    assert.match(String(res.note), /同一条命令/)
-    assert.match(String(res.note), /不自动续跑/)
+    assert.match(String(res.note), /自动续跑/)
+    assert.match(String(res.note), /不会.*approve\/bypass/)
     const text = render(h, res)
     assert.match(text, /自动开工:autoMode=gate/)
     assert.match(text, /项目类型=存量项目\(证据:README\.md、src\)/)
     assert.match(text, /自动角色:@pm\/@arch/)
-    assert.match(text, /不是自动续跑/)
+    assert.match(text, /批准后.*自动续跑/)
+    assert.match(text, /自动续跑:✓ 已开启/)
     assert.equal(/默认\*\*只派协调者\*\*(D-6)/.test(text), false, 'auto 不能渲染成 D-6 默认范围')
   } finally { h.cleanup() }
 })
@@ -3045,6 +3053,388 @@ test('0.3.3 kickoff auto:存量项目提示语按探测结果切换', async () =
     const pm = hintsByRole.pm || []
     assert.ok(pm.some((x) => x.startsWith('存量项目:') && x.includes('最小改动与兼容边界')), pm.join('|'))
     assert.equal(pm.some((x) => x.startsWith('新项目:')), false)
+  } finally { h.cleanup() }
+})
+
+// ── 0.4.0 / 阶段2:批准后自动续跑(autoFlow)──────────────────────────────────
+
+/** 已开启的 autoFlow 记录(测试里直接预置)。 */
+function autoFlowOn(over = {}) {
+  return Object.assign({
+    enabled: true, goal: '需求A', goalDigest: 'dA', startedAt: '2026-12-04 10:00:00',
+    halted: false, lastTickAt: '', lastError: '',
+  }, over)
+}
+
+function runningEngine(over = {}) {
+  return Object.assign({ state: 'running', updatedAt: '2026-01-01 00:00:00' }, over)
+}
+
+test('0.4.0 kickoff auto:没有 .active engine=on 也启动 autoFlow + engine running(重置预算/打来源标记)', async () => {
+  const calls = []
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: UNREGISTERED_REQ,
+    spawn: (arg) => { calls.push(String(arg && arg.role)); return { status: 'spawned', agentId: `a-${arg && arg.role}` } },
+  })
+  try {
+    const before = h.saveCalls.count
+    const res = await call(h, { action: 'kickoff', goal: '做一个待办应用', auto: true })
+    assert.equal(res.status, 'ok', String(res.note))
+    // 门未批准 → 先 gate 模式派 pm/arch;autoFlow 仍然开启(批准后由 tick 续派)
+    assert.equal(res.autoMode, 'gate')
+    assert.deepEqual(calls, ['pm', 'arch'])
+    assert.equal(res.autoFlow && res.autoFlow.enabled, true)
+    assert.equal(res.autoFlow && res.autoFlow.engine, 'running')
+    assert.match(String(res.autoFlow && res.autoFlow.note), /自动续跑/)
+    assert.equal(res.autoFlowDisabled, undefined)
+
+    // 槽:autoFlow 记录 + engine running(来源 autoFlow)
+    assert.equal(h.slot.autoFlow.enabled, true)
+    assert.equal(h.slot.autoFlow.goal, '做一个待办应用')
+    assert.equal(h.slot.autoFlow.goalDigest, goalDigest('做一个待办应用'))
+    assert.ok(h.slot.autoFlow.startedAt !== '')
+    assert.equal(h.slot.autoFlow.halted, false)
+    assert.equal(h.slot.autoFlow.lastTickAt, '')
+    assert.equal(h.slot.autoFlow.lastError, '')
+    assert.equal(h.slot.engine.state, 'running')
+    assert.equal(h.slot.engine.lastAction, 'autoFlow:start')
+    assert.equal(h.slot.engine.optIn, 'autoFlow')
+    assert.ok(h.slot.engine.enabledAt !== '')
+    assert.equal(h.slot.engine.lastStepAt, '', '新起跑清掉节流时间戳,下一次 tick 立刻可跑')
+    assert.deepEqual(h.slot.engine.pausedRoles, [])
+    assert.equal(h.slot.engine.pendingRequirement, null)
+    for (const k of ['rounds', 'actions', 'spawns', 'failures']) assert.equal(h.slot.engine[k], 0, `新起跑重置 ${k}`)
+    assert.ok(h.saveCalls.count > before, 'autoFlow/engine 必须落盘')
+    // `.active` 没有 engine=on 也允许(阶段2 的核心口径)
+    assert.equal(h.rt.gate.readActive().engine, '')
+    const text = render(h, res)
+    assert.match(text, /自动续跑:✓ 已开启/)
+  } finally { h.cleanup() }
+})
+
+test('0.4.0 kickoff auto:profile.engine=false 一票否决 → autoFlowDisabled,不启动 running', async () => {
+  const h = build({
+    profile: makeProfile({ engine: false }),
+    requirement: UNREGISTERED_REQ,
+    spawn: () => ({ status: 'spawned', agentId: 'x' }),
+  })
+  try {
+    const res = await call(h, { action: 'kickoff', goal: '需求A', auto: true })
+    assert.equal(res.status, 'ok', String(res.note))
+    assert.equal(res.autoFlow, undefined)
+    assert.equal(res.autoFlowDisabled && res.autoFlowDisabled.reason, 'profile_engine_off')
+    assert.match(String(res.autoFlowDisabled && res.autoFlowDisabled.note), /engine=false/)
+    assert.equal(h.slot.autoFlow, undefined, '被否决时不得创建 autoFlow')
+    assert.equal(h.slot.engine, undefined, '被否决时不得把 engine 改成 running')
+    assert.match(String(res.note), /自动续跑.*未开启/)
+    assert.match(render(h, res), /自动续跑:✗ 未开启/)
+  } finally { h.cleanup() }
+})
+
+test('0.4.0 kickoff auto:.active off → kickoff 仍 inactive(op off 一票否决);unreadable → 派角色但不开自动流', async () => {
+  // ① .active off:kickoff 原有 inactive 早退,回执补 autoFlowDisabled(原因可追溯)
+  const offSpawn = []
+  const h = build({ active: { off: true }, spawn: (arg) => { offSpawn.push(arg); return { status: 'spawned' } } })
+  try {
+    const res = await call(h, { action: 'kickoff', goal: '需求A', auto: true })
+    assert.equal(res.status, 'inactive')
+    assert.equal(res.autoFlowDisabled && res.autoFlowDisabled.reason, 'active_off')
+    assert.equal(offSpawn.length, 0, 'off 时一个角色都不派')
+    assert.equal(h.slot.autoFlow, undefined)
+    assert.equal(h.slot.engine, undefined)
+  } finally { h.cleanup() }
+
+  // ② .active 读不出:不启动自动流(现有 kickoff 派角色行为不变,但引擎不能 running)
+  const h2 = build({ active: { unreadable: true }, requirement: UNREGISTERED_REQ, spawn: () => ({ status: 'spawned' }) })
+  try {
+    const res = await call(h2, { action: 'kickoff', goal: '需求A', auto: true })
+    assert.equal(res.status, 'ok', String(res.note))
+    assert.equal(res.autoFlowDisabled && res.autoFlowDisabled.reason, 'active_unreadable')
+    assert.equal(h2.slot.autoFlow, undefined)
+    assert.equal(h2.slot.engine, undefined)
+  } finally { h2.cleanup() }
+})
+
+test('0.4.0 手动 kickoff 不变:不创建/不改 autoFlow,也不动 engine', async () => {
+  // ① 全新项目:手动 kickoff 后两个字段都不存在
+  const h = build({ spawn: () => ({ status: 'spawned', agentId: 'x' }) })
+  try {
+    const res = await call(h, { action: 'kickoff', goal: '手动开工' })
+    assert.equal(res.status, 'ok', String(res.note))
+    assert.equal(res.autoFlow, undefined)
+    assert.equal(res.autoFlowDisabled, undefined)
+    assert.equal(h.slot.autoFlow, undefined)
+    assert.equal(h.slot.engine, undefined)
+  } finally { h.cleanup() }
+
+  // ② 已有 autoFlow:手动 kickoff 原样保留(不改 engine,不重新起跑)
+  const h2 = build({ spawn: () => ({ status: 'spawned', agentId: 'x' }) })
+  try {
+    h2.slot.autoFlow = autoFlowOn()
+    h2.slot.engine = runningEngine({ lastAction: 'engine:tick' })
+    const prev = JSON.stringify({ af: h2.slot.autoFlow, en: h2.slot.engine })
+    const res = await call(h2, { action: 'kickoff', goal: '手动补派' })
+    assert.equal(res.status, 'ok', String(res.note))
+    assert.equal(JSON.stringify({ af: h2.slot.autoFlow, en: h2.slot.engine }), prev, '手动 kickoff 不得改自动流/引擎')
+  } finally { h2.cleanup() }
+})
+
+test('0.4.0 engineTick:autoFlow 放行(running/idle/paused),halted/off 不 tick;手动 engine 仍要双开关', async () => {
+  /** 新 build = 新闭包(内存节流清空),等价于"下一次 post-execute(>=1500ms)"。 */
+  function autoTickBuild(engineState, opts = {}) {
+    const spawned = []
+    const h = build(Object.assign({
+      phase: 'pm',
+      spawn: async (arg) => { spawned.push(String(arg.role)); return { status: 'spawned' } },
+    }, opts))
+    h.slot.autoFlow = autoFlowOn()
+    h.slot.engine = runningEngine({ state: engineState })
+    return { h, spawned }
+  }
+
+  // ① running:autoFlow enabled + 无 .active engine=on 也必须 step
+  {
+    const { h, spawned } = autoTickBuild('running')
+    try {
+      const first = await h.api.engineTick(h.exec)
+      assert.ok(first, 'autoFlow enabled + 无 .active engine=on 也必须 step')
+      assert.deepEqual(spawned, ['arch'])
+      assert.equal(h.slot.engine.state, 'running')
+      assert.ok(h.slot.autoFlow.lastTickAt !== '', 'tick 观测写入 lastTickAt')
+      // 1500ms 节流仍生效(同一闭包内第二次)
+      assert.equal(await h.api.engineTick(h.exec), null)
+      assert.deepEqual(spawned, ['arch'])
+    } finally { h.cleanup() }
+  }
+  // ② idle 也允许 tick(阶段推进后自动接着派)
+  {
+    const { h, spawned } = autoTickBuild('idle')
+    try {
+      const idle = await h.api.engineTick(h.exec)
+      assert.ok(idle, 'idle 状态可被 tick 重新推进')
+      assert.deepEqual(spawned, ['arch'])
+      assert.equal(h.slot.engine.state, 'running')
+    } finally { h.cleanup() }
+  }
+  // ③ paused_on_requirement_gate 也允许 tick(approve 后重试)
+  {
+    const { h, spawned } = autoTickBuild('paused_on_requirement_gate')
+    h.slot.engine.pausedReason = 'deferred'
+    h.slot.engine.pausedRoles = ['qa']
+    h.slot.engine.pendingRequirement = { state: 'pending' }
+    try {
+      const paused = await h.api.engineTick(h.exec)
+      assert.ok(paused, 'paused 状态可被下一次 post-execute 重试')
+      assert.equal(h.slot.engine.state, 'running')
+      assert.deepEqual(spawned, ['arch'])
+    } finally { h.cleanup() }
+  }
+  // ④ halted / off 不 tick
+  for (const state of ['halted', 'off']) {
+    const { h, spawned } = autoTickBuild(state)
+    try {
+      assert.equal(await h.api.engineTick(h.exec), null, `${state} 不 tick`)
+      assert.deepEqual(spawned, [])
+    } finally { h.cleanup() }
+  }
+
+  // ⑤ 手动 engine:state=running 但 .active 没有 engine=on 且没有 autoFlow → 不 tick
+  const manualSpawned = []
+  const h2 = build({ phase: 'pm', spawn: async (arg) => { manualSpawned.push(String(arg.role)); return { status: 'spawned' } } })
+  try {
+    h2.slot.engine = runningEngine()
+    assert.equal(await h2.api.engineTick(h2.exec), null, '手动 engine 缺 .active engine=on → 不 tick')
+    assert.deepEqual(manualSpawned, [])
+    // 双开关补齐 → 恢复原有手动语义
+    h2.rt.gate.readActive = () => ({ off: false, engine: 'on', unreadable: false, exists: true })
+    const ok = await h2.api.engineTick(h2.exec)
+    assert.ok(ok)
+    assert.equal(manualSpawned.length, 1)
+  } finally { h2.cleanup() }
+})
+
+test('0.4.0 批准后自动续跑:deferred → paused;approve 后下一次 tick 派下一阶段角色;仍被门拦则保持 paused', async () => {
+  // ① 门未过:一次 tick → paused(D-7 硬停,不 approve/bypass)
+  {
+    const spawned = []
+    const h = build({
+      profile: profileWithProduction(),
+      phase: 'arch',
+      spawn: async (arg) => {
+        spawned.push(String(arg.role))
+        return { status: 'deferred', requirement: { state: 'pending', mode: 'enforce' }, note: '被需求门拦下' }
+      },
+    })
+    try {
+      h.slot.autoFlow = autoFlowOn()
+      h.slot.engine = runningEngine()
+      const first = await h.api.engineTick(h.exec)
+      assert.ok(first)
+      assert.equal(h.slot.engine.state, 'paused_on_requirement_gate')
+      assert.equal(h.slot.engine.pausedReason, 'deferred')
+      assert.deepEqual(h.slot.engine.pausedRoles, ['be', 'fe'], '记录待派角色,不 approve/bypass')
+      assert.deepEqual(spawned, ['be'], '遇门立即停,不派 fe')
+      assert.equal(h.slot.autoFlow.halted, false)
+    } finally { h.cleanup() }
+  }
+  // ② approve 前的新一次 post-execute 仍被门拦 → 保持 paused(不刷屏、不重复派)
+  {
+    const spawned = []
+    const h = build({
+      profile: profileWithProduction(),
+      phase: 'arch',
+      spawn: async (arg) => { spawned.push(String(arg.role)); return { status: 'deferred', requirement: { state: 'pending' } } },
+    })
+    try {
+      h.slot.autoFlow = autoFlowOn()
+      h.slot.engine = runningEngine({
+        state: 'paused_on_requirement_gate', pausedReason: 'deferred', pausedRoles: ['be', 'fe'],
+        pendingRequirement: { state: 'pending' },
+      })
+      const second = await h.api.engineTick(h.exec)
+      assert.ok(second)
+      assert.equal(second.state, 'paused_on_requirement_gate', '门仍未过 → 保持 paused')
+      assert.deepEqual(spawned, ['be'])
+      assert.equal(h.slot.autoFlow.halted, false)
+    } finally { h.cleanup() }
+  }
+  // ③ 模拟 workflow_state approve 已落盘 → 下一次 post-execute 的 tick 自动派下一阶段角色
+  {
+    const spawned = []
+    const h = build({
+      profile: profileWithProduction(),
+      phase: 'arch',
+      spawn: async (arg) => { spawned.push(String(arg.role)); return { status: 'spawned', agentId: `a-${arg.role}` } },
+    })
+    try {
+      h.slot.autoFlow = autoFlowOn()
+      h.slot.engine = runningEngine({
+        state: 'paused_on_requirement_gate', pausedReason: 'deferred', pausedRoles: ['be', 'fe'],
+        pendingRequirement: { state: 'pending' },
+      })
+      const third = await h.api.engineTick(h.exec)
+      assert.ok(third)
+      assert.equal(third.state, 'running', 'approve 后暂停解除')
+      assert.deepEqual(spawned, ['be', 'fe'], '自动续派下一阶段角色')
+      assert.equal(h.slot.engine.spawns, 2)
+      assert.equal(h.slot.engine.failures, 0)
+      assert.deepEqual(h.slot.engine.pausedRoles, [])
+      assert.equal(h.slot.engine.pendingRequirement, null)
+    } finally { h.cleanup() }
+  }
+})
+
+test('0.4.0 engine halt:保留 autoFlow.enabled 但 halted=true,tick 停止;engine off:autoFlow.enabled=false', async () => {
+  const spawned = []
+  const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { spawned.push(String(arg.role)); return { status: 'spawned' } } })
+  try {
+    h.slot.autoFlow = autoFlowOn()
+    h.slot.engine = runningEngine()
+    const halt = await call(h, { action: 'engine', engineState: 'halt' })
+    assert.equal(halt.engine.state, 'halted')
+    assert.equal(h.slot.autoFlow.halted, true, 'halt 必须置 halted')
+    assert.equal(h.slot.autoFlow.enabled, true, 'halt 保留 enabled(等人工重开)')
+    assert.equal(await h.api.engineTick(h.exec), null, 'halted 后 tick 停止')
+    // 手动 on 再 off:off 必须把 autoFlow.enabled 关掉
+    await call(h, { action: 'engine', engineState: 'on' })
+    const off = await call(h, { action: 'engine', engineState: 'off' })
+    assert.equal(off.engine.state, 'off')
+    assert.equal(h.slot.autoFlow.enabled, false, 'engine off 必须关闭 autoFlow')
+    assert.equal(await h.api.engineTick(h.exec), null)
+    assert.equal(spawned.length, 0)
+  } finally { h.cleanup() }
+})
+
+test('0.4.0 autoFlow 仍受预算/节流/熔断约束:单步 ≤2 spawn;连续失败 2 次 → halted + autoFlow.halted', async () => {
+  // 单步预算:phase=arch → be/fe,最多 2 次 spawn
+  {
+    const spawned = []
+    const h = build({
+      profile: profileWithProduction(),
+      phase: 'arch',
+      spawn: async (arg) => { spawned.push(String(arg.role)); return { status: 'spawned' } },
+    })
+    try {
+      h.slot.autoFlow = autoFlowOn()
+      h.slot.engine = runningEngine()
+      const first = await h.api.engineTick(h.exec)
+      assert.ok(first)
+      assert.equal(spawned.length, 2, '单步最多 2 次 spawn(be/fe)')
+      assert.equal(h.slot.engine.spawns, 2)
+      assert.equal(h.slot.engine.actions, 2)
+    } finally { h.cleanup() }
+  }
+  // 已累计 spawns=2 的项目:下一轮 tick 只再派 2 个(预算按步算,不累计封锁)
+  {
+    const spawned = []
+    const h = build({
+      profile: profileWithProduction(),
+      phase: 'arch',
+      spawn: async (arg) => { spawned.push(String(arg.role)); return { status: 'spawned' } },
+    })
+    try {
+      h.slot.autoFlow = autoFlowOn()
+      h.slot.engine = runningEngine({ spawns: 2, actions: 2, rounds: 1 })
+      const second = await h.api.engineTick(h.exec)
+      assert.ok(second)
+      assert.equal(spawned.length, 2, '每步仍最多 2 次 spawn')
+      assert.equal(h.slot.engine.spawns, 4, '单调累计')
+    } finally { h.cleanup() }
+  }
+  // 连续失败 2 次 → engine halted,autoFlow.halted=true,tick 停止
+  {
+    const h = build({ phase: 'be', spawn: async () => ({ status: 'spawn_denied', note: '只有协调者能派角色' }) })
+    try {
+      h.slot.autoFlow = autoFlowOn()
+      h.slot.engine = runningEngine({ failures: 1 })
+      const first = await h.api.engineTick(h.exec)
+      assert.ok(first)
+      assert.equal(h.slot.engine.state, 'halted')
+      assert.equal(h.slot.engine.failures, 2)
+      assert.equal(h.slot.autoFlow.halted, true, '引擎熔断 → 自动流 halted')
+      assert.ok(String(h.slot.autoFlow.lastError) !== '')
+      // 新闭包 = 下一次 post-execute:autoFlow halted + engine halted → 不再 tick
+      const h2 = build({ phase: 'be', spawn: async () => ({ status: 'spawned' }) })
+      try {
+        h2.slot.autoFlow = Object.assign(autoFlowOn(), { halted: true })
+        h2.slot.engine = runningEngine({ state: 'halted', failures: 2 })
+        assert.equal(await h2.api.engineTick(h2.exec), null)
+      } finally { h2.cleanup() }
+    } finally { h.cleanup() }
+  }
+})
+
+test('0.4.0 status/engine status 呈现 autoFlow;archive 关闭自动流', async () => {
+  const h = build({
+    profile: profileWithProduction(),
+    requirement: UNREGISTERED_REQ,
+    spawn: () => ({ status: 'spawned', agentId: 'x' }),
+  })
+  try {
+    const kick = await call(h, { action: 'kickoff', goal: '做一个待办', auto: true })
+    assert.equal(kick.status, 'ok', String(kick.note))
+    // relay status:结构化摘要 + 渲染行
+    const st = await call(h, { action: 'status' })
+    assert.equal(st.autoFlow.enabled, true)
+    assert.equal(st.autoFlow.halted, false)
+    assert.equal(st.autoFlow.goal, '做一个待办')
+    assert.equal(st.autoFlow.budget.maxSpawnsPerStep, 2)
+    assert.match(render(h, st), /自动续跑/)
+    // engine status:来源/状态 + 渲染行
+    const es = await call(h, { action: 'engine', engineState: 'status' })
+    assert.equal(es.autoFlow.enabled, true)
+    assert.equal(es.engine.origin, 'autoFlow')
+    assert.equal(es.engine.tickable, true, '.active 没有 engine=on 但 autoFlow 放行')
+    const esText = render(h, es)
+    assert.match(esText, /自动续跑/)
+    // archive:自动流必须关掉(只保留 goal 审计)
+    const ar = await call(h, { action: 'archive' })
+    assert.equal(ar.status, 'ok', String(ar.note))
+    assert.equal(h.slot.autoFlow.enabled, false)
+    assert.equal(h.slot.autoFlow.goal, '做一个待办')
+    const st2 = await call(h, { action: 'status' })
+    assert.equal(st2.autoFlow.enabled, false)
   } finally { h.cleanup() }
 })
 

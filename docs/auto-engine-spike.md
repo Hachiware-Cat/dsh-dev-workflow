@@ -143,6 +143,8 @@ workflow_state action=save ...                  # 引擎可在内部调用,但�
 3. **liveness**:**按决策保持按需检测**(status/派活时查 agents 服务 + 自动重绑),无后台心跳。
 4. **预算/急停/可观测**:已落地(每 step ≤3 动作、≤2 spawn、连续 2 失败 halt、`engine halt`、台账)。
 
+> **0.4.0 已实现阶段 2**:`kickoff auto=true` 启动项目级 `autoFlow` + engine(无需 `.active engine=on`),approve 后自动续跑;仍不自动 approve/archive,QA/liveness 未变。见 CHANGELOG 0.4.0 与验证记录。
+
 ## 6. 工作包(建议 0.3)
 
 | WP | 内容 | 依赖 |

@@ -678,11 +678,135 @@ test('0.3.3 装配:relay kickoff auto=true 真实走 detectProjectKind 注入 + 
     assert.match(pmPrompt, /需求未确认前不要派生产角色/)
     const archPrompt = specs[1].prompt[0].text
     assert.match(archPrompt, /需求确认前先做可并行的设计\/盘点/)
-    // ③ 回执/render 明确"批准后同一条命令继续",不承诺自动续跑
-    assert.match(String(res.note), /同一条命令/)
+    // ③ 回执/render 明确"批准后自动续跑"(阶段2),且不承诺代 approve/bypass
+    assert.match(String(res.note), /自动续跑/)
+    assert.match(String(res.note), /不会.*approve\/bypass/)
+    assert.equal(res.autoFlow && res.autoFlow.enabled, true, 'kickoff auto 成功即启动自动续跑')
+    assert.equal(res.autoFlow && res.autoFlow.engine, 'running')
     const rendered = relayTool.output.render({}, res)[0].text
     assert.match(rendered, /自动开工:autoMode=gate/)
-    assert.match(rendered, /不是自动续跑/)
+    assert.match(rendered, /自动续跑:✓ 已开启/)
+    assert.match(rendered, /批准后.*自动续跑/)
+    // ④ 真实装配下 workflow_state status 与 relay status 同源看到 autoFlow
+    const stateTool = h.registered.find((t) => t.name === 'workflow_state')
+    assert.ok(stateTool, 'apply 必须注册 workflow_state')
+    const st = await stateTool.execute(
+      { action: 'status', root },
+      { agent: h.main, signal: new AbortController().signal },
+    )
+    assert.equal(st.autoFlow && st.autoFlow.enabled, true)
+    assert.equal(st.autoFlow.goal, '做一个记账应用')
+    assert.equal(st.autoFlow.budget.maxSpawnsPerStep, 2)
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+    try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+})
+
+// ── 0.4.0 / 阶段2:批准后自动续跑(apply 装配级端到端)──────────────────────
+
+test('0.4.0 装配:kickoff auto → approve → post-execute tick 自动派下一阶段角色(不需 .active engine=on)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-autocont-'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-autocont-home-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    const h = fakeWriteCtx(root)
+    apply(h.ctx, { stateStore: 'memory' })
+    const specs = []
+    h.ctx.get('subagents').startActivation = async (spec) => {
+      specs.push(spec)
+      return { childId: `auto-child-${specs.length}`, name: spec && spec.name }
+    }
+    const relayTool = h.registered.find((t) => t.name === 'relay')
+    const stateTool = h.registered.find((t) => t.name === 'workflow_state')
+    assert.ok(relayTool && stateTool)
+    const exec = { agent: h.main, signal: new AbortController().signal }
+
+    // ① kickoff auto=gate:只派 pm/arch,并把 engine 置 running(autoFlow,不需要 .active engine=on)
+    const kick = await relayTool.execute({ action: 'kickoff', goal: '做一个待办应用', auto: true, root }, exec)
+    assert.equal(kick.status, 'ok', String(kick.note))
+    assert.deepEqual(specs.map((s) => s.label), ['pm', 'arch'])
+    const es0 = await relayTool.execute({ action: 'engine', engineState: 'status', root }, exec)
+    assert.equal(es0.engine.state, 'running')
+    assert.equal(es0.autoFlow.enabled, true)
+
+    // ② 需求终稿落盘 + 状态文档推进到 phase=arch(模拟 pm/arch 干完并推进阶段)
+    fs.mkdirSync(path.join(root, 'docs', 'workflow'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'docs', 'workflow', '项目经理.md'), '需求:做一个待办应用(含验收标准)\n', 'utf8')
+    fs.writeFileSync(
+      path.join(root, 'docs', 'workflow', '流程状态.md'),
+      '# 流程状态\n<!-- dsh-dev-workflow:phase {"phase":"arch","at":"2026-01-01 00:00:00"} -->\n\n## 当前进度\n- 需求已确认,架构完成\n',
+      'utf8',
+    )
+
+    // ③ 主会话 approve(按 D-7;引擎自己绝不 approve)
+    const ap = await stateTool.execute({ action: 'approve', root, selfCertified: true, note: '用户确认这版需求' }, exec)
+    assert.equal(ap.status, 'approved', JSON.stringify(ap))
+
+    // ④ 模拟宿主在 approve 工具调用后的 tools/post-execute:下一次 tick 自动续派 be/fe
+    const post = h.listeners.find((l) => l.name === 'tools/post-execute')
+    assert.ok(post, 'apply 必须监听 tools/post-execute')
+    let nextCalls = 0
+    const out = await post.fn(
+      { name: 'workflow_state', agent: h.main },
+      { isError: false, value: ap },
+      async () => { nextCalls += 1; return { isError: false, value: ap } },
+    )
+    assert.equal(nextCalls, 1, 'post-execute 必须继续 next()')
+    assert.equal(out.isError, false)
+    assert.deepEqual(specs.map((s) => s.label), ['pm', 'arch', 'be', 'fe'], 'approve 后自动续派下一阶段角色')
+
+    // ⑤ 引擎/自动流状态:running、来源 autoFlow、spawns=2、没暂停
+    const es = await relayTool.execute({ action: 'engine', engineState: 'status', root }, exec)
+    assert.equal(es.engine.state, 'running')
+    assert.equal(es.engine.origin, 'autoFlow')
+    assert.equal(es.engine.spawns, 2)
+    assert.deepEqual(es.engine.pausedRoles, [])
+    assert.equal(es.autoFlow.enabled, true)
+    assert.equal(es.autoFlow.halted, false)
+    assert.ok(String(es.autoFlow.lastTickAt) !== '', 'tick 观测写入 lastTickAt')
+
+    // ⑥ 插件**不**自动写 `.active engine=on`(自动续跑不需要它)
+    const activePath = path.join(root, 'docs', 'workflow', '.active')
+    const activeText = fs.existsSync(activePath) ? fs.readFileSync(activePath, 'utf8') : ''
+    assert.equal(/engine\s*=\s*on/i.test(activeText), false)
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+    try { fs.rmSync(home, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
+})
+
+test('0.4.0 装配:手动 kickoff 不创建 autoFlow/engine(阶段1 行为不变)', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-manualkick-'))
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-manualkick-home-'))
+  const prevHome = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  try {
+    const h = fakeWriteCtx(root)
+    apply(h.ctx, { stateStore: 'memory' })
+    const specs = []
+    h.ctx.get('subagents').startActivation = async (spec) => {
+      specs.push(spec)
+      return { childId: `manual-child-${specs.length}`, name: spec && spec.name }
+    }
+    const relayTool = h.registered.find((t) => t.name === 'relay')
+    const stateTool = h.registered.find((t) => t.name === 'workflow_state')
+    const exec = { agent: h.main, signal: new AbortController().signal }
+    const res = await relayTool.execute({ action: 'kickoff', goal: '手动开工', root }, exec)
+    assert.equal(res.status, 'ok', String(res.note))
+    assert.equal(res.autoFlow, undefined)
+    assert.equal(res.autoFlowDisabled, undefined)
+    assert.deepEqual(specs.map((s) => s.label), ['pm'], '手动 kickoff 仍按 D-6 默认只派协调者')
+    const st = await stateTool.execute({ action: 'status', root }, exec)
+    assert.equal(st.autoFlow.enabled, false, '手动 kickoff 不得启动自动续跑')
+    const es = await relayTool.execute({ action: 'engine', engineState: 'status', root }, exec)
+    assert.equal(es.engine.state, 'off')
+    assert.equal(es.autoFlow.enabled, false)
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = prevHome

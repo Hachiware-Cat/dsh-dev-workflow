@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.3.3**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.4.0**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -105,6 +105,17 @@ relay action=archive                              # 保留历史、清等待/解
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
 
+## 0.4.0 变更（阶段 2:批准后自动续跑）
+
+- **`kickoff auto=true` 启动项目级自动流(`autoFlow`)**:有角色成功即 `autoFlow.enabled=true` + `engine.running`(来源 `optIn:'autoFlow'`),**无需 `.active engine=on`**;仍受 `profile.engine!==false`、`.active off/unreadable`、engine 预算、D-7 硬停约束。
+- **批准后自动续跑**:`workflow_state action=approve` 成功后,下一次工具事件的 tick 会自动按 phase 派下一阶段角色(phase arch→be/fe、be/fe→qa;qa→done 无候选即停);**不需要再执行第二条 kickoff**。
+- **自动流控制**:`engine off` 关闭 autoFlow;`engine halt` 置 `autoFlow.halted=true` 并停止;**恢复需新的 `kickoff auto=true`**(halt 粘性;手动 `engine on` 不解除 halted)。
+- **不自动做的事**:approve/bypass、interrupt/archive、`qa→done` 的最终验收;QA 仍静态审查,liveness 仍按需;`writeIsolation` 档位不变(建议 enforce)。
+- **边界**:
+  - `autoFlow` 到 `done` 后保持 enabled(无候选、idle),不会自动停;用 halt/off/archive 或新 kickoff 显式结束;
+  - 跨实例合并:同起跑 `enabled=true` 优先,同轮 `halted` 粘性(防"停不下来"被旧实例复活);
+  - 手动 kickoff / 手动 `engine on` 的旧语义不变;`engine` tick 支持 `paused_on_requirement_gate` 在批准后重试。
+
 ## 0.3.3 变更（一句话自动开工(阶段 1)）
 
 - **预设约定**:主会话收到开发请求时直接 `relay action=kickoff goal="<用户原话>" auto=true`,不再先问档案/引擎/写作用域;`.active` 只在用户明确要 `stateName=`/`profile=`/`off`/`approval=skip`/`writeIsolation=` 时才需要。
@@ -112,7 +123,7 @@ relay action=archive                              # 保留历史、清等待/解
   - 自动探测项目类型(启发式:`AGENTS.md`/`README.md`/`package.json`/`pyproject.toml`/`src`/`test`/`docs/workflow` 等,只作提示与回执证据);
   - **当前需求轮未批准** → 只派 `@pm + @arch`(不含生产角色,需求门不绕过);**当前轮已批准** → 派全档角色(含 `@be/@fe/@qa`);
   - 显式 `roles` 优先于 auto;auto 只负责默认角色、提示词与回执字段 `auto/autoMode/autoRoles/projectKind`;
-  - **阶段 1 不自动续跑**:批准后需主会话再执行同一条 `goal+auto=true`(阶段 2 才自动)。
+  - **阶段 1 不自动续跑**(0.4.0 起已改为批准后自动续跑,见上)。
 - **边界/冲突**:
   - 手动 `kickoff`(无 `auto`)行为完全不变(D-6 默认只协调者);
   - 新旧项目识别是启发式,判错只影响提示,不影响门/工具;
@@ -266,9 +277,9 @@ relay action=archive                              # 保留历史、清等待/解
 
 | 指标 | 实测 | 阈值 |
 |---|---|---|
-| 工具定义（4 个工具面 active） | **8130 B**（≈2.4k token） | ≤ 8.5 KB（8704 B） |
+| 工具定义（4 个工具面 active） | **8170 B**（≈2.4k token） | ≤ 8.5 KB（8704 B） |
 | 技能目录（24 份） | **5394 B** | ≤ 5.6 KB（5734 B） |
-| 每子会话固定脚手架（最重角色 = `be`） | **3173 token** | ≤ 3.8k token |
+| 每子会话固定脚手架（最重角色 = `be`） | **3183 token** | ≤ 3.8k token |
 | ~~旧名 wrapper（5 个）~~ | ~~2279 B~~ → **0 B** | 0.2.0 已删除 |
 | 回执样本：`status` / `load` | 784 B / 653 B | — |
 | 回执样本：台账满 200 行 / 回落摘要 | 26,959 B / 1208 B | 回落默认不贴全文 |

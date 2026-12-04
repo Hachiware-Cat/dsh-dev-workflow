@@ -15,7 +15,7 @@
               suffix: >-
                 本会话运行在 dsh-dev-workflow 预设下：标准模式能力 + 本插件 4 个工具面（relay / relay_spawn / workflow_state / api_contract）与随包技能；。
 
-                主会话收到用户的开发请求时,不要先问档案/引擎/写作用域:直接 relay action=kickoff goal="<用户原话>" auto=true。auto 会按需求轮次派角色;需求未批准时只派 @pm/@arch,批准后同一条命令继续派生产角色。只有用户明确要固定 stateName=/profile=、写 off/approval=skip/writeIsolation 时才需要 docs/workflow/.active。
+                主会话收到用户的开发请求时,不要先问档案/引擎/写作用域:直接 relay action=kickoff goal="<用户原话>" auto=true。auto 会按需求轮次派角色;需求未批准时只派 @pm/@arch,批准后自动续跑(engine halt/off 可停),不需要再执行命令。只有用户明确要固定 stateName=/profile=、写 off/approval=skip/writeIsolation 时才需要 docs/workflow/.active。
 
                 通道由部署决定(subagent 同树直投,失败回落调度者代投),当前看 relay action=status 的 `通道:` 行;人格/只读/档位差异由回执如实回报。
 

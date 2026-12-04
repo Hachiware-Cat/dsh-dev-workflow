@@ -16,13 +16,22 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  defaultAutoFlow,
   defaultEngine,
+  engineAutoFlowOptIn,
   engineCandidates,
   engineOptIn,
   enginePrompt,
   engineSnapshot,
+  autoFlowGate,
+  autoFlowSnapshot,
+  haltAutoFlow,
+  markAutoFlowTick,
+  normalizeAutoFlow,
   normalizeEngine,
+  startAutoFlow,
   stepEngine,
+  stopAutoFlow,
   ENGINE_LIMITS,
   ENGINE_STATES,
 } from '../lib/engine.js'
@@ -322,7 +331,166 @@ test('stepEngine:空阶段不派活,rounds++ 后 idle(不猜下一步)', async (
   assert.equal(result.engine.rounds, 1)
 })
 
+test('stepEngine:0.4.0 idle 被 tick 唤醒并成功派活 → 回到 running(继续自动推进)', async () => {
+  const slot = makeSlot({ state: 'idle', updatedAt: '2026-12-02 10:00:00' })
+  const { result, calls } = await runStep({ slot, phase: 'pm' })
+  assert.deepEqual(calls.map((c) => c.role), ['arch'])
+  assert.equal(result.state, 'running', 'idle + 成功派活 = running(不是继续 idle)')
+  // idle 且没有可派角色:保持 idle
+  const empty = await runStep({ slot: makeSlot({ state: 'idle' }), phase: 'done' })
+  assert.equal(empty.result.state, 'idle')
+})
+
 /* ── snapshot 只读 ───────────────────────────────────────────────────────── */
+
+/* ── 0.4.0 / 阶段2:自动续跑(autoFlow) ────────────────────────────────────── */
+
+test('defaultAutoFlow/normalizeAutoFlow:固定形状、旧槽缺省、脏值不猜、幂等且不共享引用', () => {
+  assert.deepEqual(defaultAutoFlow(), {
+    enabled: false, goal: '', goalDigest: '', startedAt: '', halted: false, lastTickAt: '', lastError: '',
+  })
+  // 旧槽没有 autoFlow / null / 非对象 → 默认关(不报错)
+  assert.deepEqual(normalizeAutoFlow(undefined), defaultAutoFlow())
+  assert.deepEqual(normalizeAutoFlow(null), defaultAutoFlow())
+  assert.deepEqual(normalizeAutoFlow('x'), defaultAutoFlow())
+  assert.deepEqual(normalizeAutoFlow([]), defaultAutoFlow())
+  // 只有严格 true 才算开启;字符串 'true' 不猜
+  assert.equal(normalizeAutoFlow({ enabled: 'true' }).enabled, false)
+  assert.equal(normalizeAutoFlow({ enabled: 1 }).enabled, false)
+  assert.equal(normalizeAutoFlow({ halted: 'yes' }).halted, false)
+  const n = normalizeAutoFlow({
+    enabled: true, goal: '做一个待办', goalDigest: 'd1', startedAt: '2026-12-04 10:00:00',
+    halted: true, lastTickAt: '2026-12-04 10:01:00', lastError: 'boom', extra: 'drop',
+  })
+  assert.deepEqual(n, {
+    enabled: true, goal: '做一个待办', goalDigest: 'd1', startedAt: '2026-12-04 10:00:00',
+    halted: true, lastTickAt: '2026-12-04 10:01:00', lastError: 'boom',
+  })
+  assert.equal(Object.prototype.hasOwnProperty.call(n, 'extra'), false)
+  assert.deepEqual(normalizeAutoFlow(n), n, '归一幂等')
+})
+
+test('engineAutoFlowOptIn:profile.engine=false / .active off / unreadable 一票否决;autoFlow 开启且未 halted 才放行', () => {
+  // 关键口径:不需要 .active engine=on
+  const noEngineSwitch = { off: false, engine: '', unreadable: false }
+  const slot = makeSlot()
+  slot.autoFlow = Object.assign(defaultAutoFlow(), { enabled: true, goal: 'g', startedAt: '2026-12-04 10:00:00' })
+  assert.equal(engineAutoFlowOptIn(slot, noEngineSwitch, PROFILE).ok, true)
+  assert.equal(engineAutoFlowOptIn(slot, undefined, PROFILE).ok, true)
+
+  // 档案级一票否决 —— 即使 autoFlow 已开启
+  const pOff = engineAutoFlowOptIn(slot, noEngineSwitch, { engine: false })
+  assert.equal(pOff.ok, false)
+  assert.equal(pOff.reason, 'profile_engine_off')
+  // .active off / unreadable
+  assert.equal(engineAutoFlowOptIn(slot, { off: true }, PROFILE).reason, 'active_off')
+  assert.equal(engineAutoFlowOptIn(slot, { unreadable: true }, PROFILE).reason, 'active_unreadable')
+  // halted:保留 enabled 但不放行
+  slot.autoFlow.halted = true
+  const halted = engineAutoFlowOptIn(slot, noEngineSwitch, PROFILE)
+  assert.equal(halted.ok, false)
+  assert.equal(halted.reason, 'autoflow_halted')
+  // 未开启
+  assert.equal(engineAutoFlowOptIn(makeSlot(), noEngineSwitch, PROFILE).reason, 'autoflow_off')
+  assert.equal(engineAutoFlowOptIn({}, noEngineSwitch, PROFILE).ok, false)
+  // autoFlowGate 只判"静态开关"(不看 autoFlow 记录),kickoff 用它决定是否允许启动
+  assert.equal(autoFlowGate(noEngineSwitch, PROFILE).ok, true)
+  assert.equal(autoFlowGate(noEngineSwitch, { engine: false }).ok, false)
+  assert.equal(autoFlowGate({ off: true }, PROFILE).ok, false)
+  assert.equal(autoFlowGate({ unreadable: true }, PROFILE).ok, false)
+})
+
+test('startAutoFlow/stopAutoFlow/haltAutoFlow/markAutoFlowTick:就地改槽,关保留 goal,halt 保留 enabled', () => {
+  const slot = makeSlot()
+  const rec = startAutoFlow(slot, { goal: '需求A', goalDigest: 'dA', now: '2026-12-04 10:00:00' })
+  assert.equal(rec.enabled, true)
+  assert.equal(rec.goal, '需求A')
+  assert.equal(rec.goalDigest, 'dA')
+  assert.equal(rec.startedAt, '2026-12-04 10:00:00')
+  assert.equal(rec.halted, false)
+  assert.equal(rec.lastTickAt, '')
+  assert.equal(slot.autoFlow, rec, '就地写回槽')
+  // 空 goal/digest 不抛
+  const empty = startAutoFlow({}, {})
+  assert.equal(empty.enabled, true)
+  assert.ok(empty.startedAt !== '')
+
+  markAutoFlowTick(slot, { at: '2026-12-04 10:05:00', error: 'spawn_denied' })
+  assert.equal(slot.autoFlow.lastTickAt, '2026-12-04 10:05:00')
+  assert.equal(slot.autoFlow.lastError, 'spawn_denied')
+  markAutoFlowTick(slot, { at: '2026-12-04 10:06:00', error: '' })
+  assert.equal(slot.autoFlow.lastError, '', '成功 tick 清掉旧错误')
+  // halted=true 时置 halted(引擎连续失败 → 自动流停)
+  markAutoFlowTick(slot, { at: '2026-12-04 10:07:00', error: 'x', halted: true })
+  assert.equal(slot.autoFlow.halted, true)
+
+  const halted = haltAutoFlow(slot, '')
+  assert.equal(halted.enabled, true, 'halt 保留 enabled')
+  assert.equal(halted.halted, true)
+
+  startAutoFlow(slot, { goal: '需求A', goalDigest: 'dA', now: '2026-12-04 11:00:00' })
+  const stopped = stopAutoFlow(slot)
+  assert.equal(stopped.wasEnabled, true)
+  assert.equal(stopped.record.enabled, false)
+  assert.equal(stopped.record.goal, '需求A', '关掉不清 goal(审计)')
+  assert.equal(slot.autoFlow.enabled, false)
+  // 本来就没开:wasEnabled=false,幂等
+  const again = stopAutoFlow(slot)
+  assert.equal(again.wasEnabled, false)
+  assert.equal(stopAutoFlow({}).wasEnabled, false)
+})
+
+test('autoFlowSnapshot:摘要(enabled/halted/goal/budget/opt-in)齐全,且只读不改槽', () => {
+  const slot = makeSlot()
+  slot.autoFlow = Object.assign(defaultAutoFlow(), {
+    enabled: true, goal: '做记账', goalDigest: 'd1', startedAt: '2026-12-04 10:00:00', lastTickAt: '2026-12-04 10:01:00',
+  })
+  const before = JSON.stringify(slot)
+  const snap = autoFlowSnapshot(slot, { engine: '' }, PROFILE)
+  assert.equal(JSON.stringify(slot), before, 'snapshot 不改槽')
+  assert.equal(snap.enabled, true)
+  assert.equal(snap.halted, false)
+  assert.equal(snap.goal, '做记账')
+  assert.equal(snap.goalDigest, 'd1')
+  assert.equal(snap.startedAt, '2026-12-04 10:00:00')
+  assert.equal(snap.lastTickAt, '2026-12-04 10:01:00')
+  assert.equal(snap.optIn.ok, true, '没有 .active engine=on 也放行 autoFlow')
+  assert.equal(snap.source, 'autoFlow')
+  assert.deepEqual(snap.budget, {
+    maxActionsPerStep: ENGINE_LIMITS.maxActionsPerStep,
+    maxSpawnsPerStep: ENGINE_LIMITS.maxSpawnsPerStep,
+    failuresBeforeHalt: ENGINE_LIMITS.failuresBeforeHalt,
+  })
+  // halted / 静态开关关闭时 optIn 给原因
+  slot.autoFlow.halted = true
+  assert.equal(autoFlowSnapshot(slot, { engine: '' }, PROFILE).optIn.reason, 'autoflow_halted')
+  assert.equal(autoFlowSnapshot(slot, { off: true }, PROFILE).optIn.reason, 'active_off')
+  // 旧槽(没有 autoFlow)也安全
+  const old = autoFlowSnapshot({}, {}, PROFILE)
+  assert.equal(old.enabled, false)
+  assert.equal(old.halted, false)
+  assert.equal(old.goal, '')
+})
+
+test('engineSnapshot:新增 origin/tickable —— autoFlow 放行时 tickable=true(即使 .active 没有 engine=on)', () => {
+  const slot = makeSlot({ state: 'running' })
+  slot.autoFlow = Object.assign(defaultAutoFlow(), { enabled: true, startedAt: '2026-12-04 10:00:00' })
+  const auto = engineSnapshot(slot, { engine: '' }, PROFILE)
+  assert.equal(auto.enabled, false, 'enabled 仍是"手动双开关"结论')
+  assert.equal(auto.tickable, true, 'tick 放行 = 手动 opt-in 或 autoFlow opt-in')
+  assert.equal(auto.optIn.reason, 'active_engine_off')
+  // origin 来自 slot.engine.optIn(阶段2:autoFlow 启动引擎时打标)
+  slot.engine.optIn = 'autoFlow'
+  assert.equal(engineSnapshot(slot, { engine: '' }, PROFILE).origin, 'autoFlow')
+  // 手动双开关满足时 tickable=true,origin 为空(旧槽)
+  assert.equal(engineSnapshot(slot, ACTIVE_ON, PROFILE).tickable, true)
+  // autoFlow halted 且手动开关不满足 → tickable=false
+  slot.autoFlow.halted = true
+  assert.equal(engineSnapshot(slot, { engine: '' }, PROFILE).tickable, false)
+  // normalizeEngine 认识 optIn(旧槽缺省空串)
+  assert.equal(normalizeEngine({ optIn: 'autoFlow' }).optIn, 'autoFlow')
+  assert.equal(normalizeEngine({}).optIn, '')
+})
 
 test('engineSnapshot:只读(不改槽、不改计数、不落盘);opt-in 结论与暂停信息可见', () => {
   const slot = makeSlot({
