@@ -2,7 +2,7 @@
 
 > 本册覆盖：**装与生效**（两条安装路线、文件位置、生效规则、宿主标准预设同步）、**10 分钟上手**、**kickoff/profile/需求门/开工检查** —— 新用户必需的路径。
 > 工具/参数/阈值等细节看 [reference.md](./reference.md)；回执报错看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.4.1。
+> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.5.0。
 
 ## 一、这是什么
 
@@ -40,8 +40,6 @@ node install.mjs --profile web      # 裸名=$DSH_HOME/profiles/web
 node install.mjs --profile desktop  # 桌面版=$DSH_HOME/profiles/desktop
 node install.mjs --profile <目录>    # 绝对/相对路径亦可
 node install.mjs --uninstall        # 只撤受管段(包文件/旧目录留档不动)
-node install.mjs --keep-legacy-dir  # 不动 <profile>/agent-presets/ 旧痕迹(默认改名留档)
-node install.mjs --skip-copy        # 只写组合层,不重铺包文件
 ```
 
 - 路线二做的事：包复制进 `<profile>/node_modules/dsh-dev-workflow/`，包根 `cordis.patch.yml` **逐字**夹进 `<profile>/cordis.patch.yml`；旧 pnpm 模块下路线一会报 `ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF`（profile 目录跑 `pnpm install` 即修）。裸装路线（`npm pack`→解包→`Copy-Item`）用安装器补：`node node_modules\dsh-dev-workflow\install.mjs --profile <profile 目录>`。
@@ -76,7 +74,7 @@ node install.mjs --skip-copy        # 只写组合层,不重铺包文件
 | `.active`、项目文档、`SKILL.md` 正文 | 立刻（正文读文件） |
 | `SKILL.md` 的 `description`/`name` | 约 2 秒内（mtime 指纹刷缓存） |
 
-**确认装成**：status 首屏 `插件:dsh-dev-workflow v0.4.1(本进程已加载)`——版本来自源码常量（`lib/constants.js` 的 `VERSION` 与 `package.json` 一致），只证明**本进程**加载过这个包；磁盘 `package.json` 版本不一致时回执告警 `versions.mismatch`，换过 `lib/` 代码后要自己重启确认（另带 `versions.build.changed`：只改 `lib/` 不升版本也会提示"源码已变，重启 DSH"）。同屏 `通道:subagent 树(…直投…失败回落调度者代投)`、`subagent 树:N 个成员`、`任务板:`；`verbose=true` 另有「本项目子会话名」。宿主 ready 日志同样只有 `通道=subagent-direct(同树直投;失败回落调度者代投)` 或 `unavailable(subagents 服务缺失)`（apply 时刻采样）。
+**确认装成**：status 首屏 `插件:dsh-dev-workflow v0.5.0(本进程已加载)`——版本来自源码常量（`lib/constants.js` 的 `VERSION` 与 `package.json` 一致），只证明**本进程**加载过这个包；磁盘 `package.json` 版本不一致时回执告警 `versions.mismatch`，换过 `lib/` 代码后要自己重启确认（另带 `versions.build.changed`：只改 `lib/` 不升版本也会提示"源码已变，重启 DSH"）。同屏 `通道:subagent 树(…直投…失败回落调度者代投)`、`subagent 树:N 个成员`、`任务板:`；`verbose=true` 另有「本项目子会话名」。宿主 ready 日志同样只有 `通道=subagent-direct(同树直投;失败回落调度者代投)` 或 `unavailable(subagents 服务缺失)`（apply 时刻采样）。
 
 ### 2.4 与宿主标准预设的同步（DSH 升级后必做）
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (2026-12-04) — 配置面收窄(删除冗余项)
+
+### 破坏性变更
+
+- **删除 `cfg.profiles`(预设内联档案)**:档案只认 `~/.dsh/dsh-dev-workflow/profiles.json`;同名/内联合并逻辑移除。迁移:把原内联 `profiles` 内容搬到 `profiles.json` 顶层。
+- **删除 `cfg.apiSkill`**:并入 `enableApi`;`enableApi=false` 时 `api_contract` 与 `api-architect` 技能一起关闭,不再有独立开关。
+- **删除 `install.mjs --keep-legacy-dir` / `--skip-copy`**:旧 preset 目录默认改名留档;安装总是铺包(预览用 `--dry-run`);同源复制仍拒绝。
+
+### 保留(不删)
+
+- `.active` 逃生阀(`off`/`stateName=`/`profile=`/`approval=skip`/`writeIsolation=`)、`enableRelay`/`enableApi`/`autoActivatePresets`/`requirementApproval`、`profiles.json` 角色/模型/人格字段、`stateStore:"memory"`(测试/measure 依赖)、engine 控制面、写隔离、需求轮次。
+- 运行时行为不变(除上述配置入口);`validateConfig` 不再报 `profiles/apiSkill`。
+
+### 测试与门禁
+
+- 全量 **598/598**;`measure-tokens`:active **8170 B / 8704 B(93.9%)**、技能 5394 B、脚手架 3183 token。
+- `preflight`(契约/Token/快照/路线/文档/链接)全绿;本地 commit/tag,未推送。
+
 ## 0.4.1 (2026-12-04) — 自动流边界修正
 
 - **`engine on` 解除 halt**:`autoFlow.enabled=true` 时,`engineState=on` 可**不经 `.active engine=on`** 恢复(清 `autoFlow.halted`、engine running、重置预算);`profile.engine=false`/`.active off/unreadable` 仍否决;autoFlow 已 off 时 `on` 仍按原双开关拒绝。回执带 `autoFlowResumed/autoFlowWasHalted`。

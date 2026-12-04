@@ -1,8 +1,8 @@
-# 工具参考与约束（dsh-dev-workflow 0.4.1）
+# 工具参考与约束（dsh-dev-workflow 0.5.0）
 
 > 本册是完整手册的「参考」分册：**4 个工具面的 action/参数/回执与错误码、随包技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界**。
 > 第一次装、第一次跑看 [getting-started.md](./getting-started.md)；回执报错先看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.4.1**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
+> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.5.0**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
 
 ## 一、工具面总览（4 个）
 
@@ -187,7 +187,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 | ③ `be` | `ponytail`、`systematic-debugging`、`test-driven-development`、`spike`；**按技术栈挑一路**——Java/Spring：`spring-boot-project-creator`/`spring-boot-crud-patterns`/`spring-boot-rest-api-standards`/`spring-boot-test-patterns`；Python/Django：`django-patterns`/`django-security`/`django-tdd`/`python-project-structure`/`python-error-handling`/`python-testing-patterns` |
 | ③' `fe` | `frontend-design`、`impeccable`、`ui-ux-pro-max`（挑 1-2 个） |
 | ④ `qa` | `requesting-code-review`、`testing-strategy`、`spring-boot-test-patterns`/`python-testing-patterns`（按技术栈）、`ui-ux-pro-max`（前端验收：含交互与可访问性准则） |
-| **`api-architect`（独立）** | 接口契约设计规范；激活门内对全角色可见，不按档案角色集收窄，由 `apiSkill`/`enableApi` 单独控制 |
+| **`api-architect`（独立）** | 接口契约设计规范；激活门内对全角色可见，不按档案角色集收窄，由 `enableApi` 控制（false 时工具与技能一起关） |
 
 > **归属纪律**：① 实现型产出技能不给只读角色（`frontend-design`/`impeccable` 不给 `qa` 及 `review` 档 `arch`）；引导与 `architecture-diagram` 只读可加载但产物交调度者落盘。② 同族技能两侧同给——测试写法技能必须 `be+qa`（否则按技术栈写测试的 @be 拿不到）。
 
@@ -216,7 +216,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 ### 7.2 自定义档案
 
-写 `~/.dsh/dsh-dev-workflow/profiles.json`（**每次调用重读，免重启**）；字段全可选，缺的从内置 `standard` 继承，`roles` 只写 `{"id":"pm"}` 自动带内置人格。合并语义：**同名整档替换**（预设内联 `profiles` 覆盖 `profiles.json` 同名项，不逐字段合并）；自定义 id 与内置同名时以内置档为继承基线；新建档默认继承 `standard` 只读位（`qa` 只读），要可写显式 `"readonly": false`。
+写 `~/.dsh/dsh-dev-workflow/profiles.json`（**每次调用重读，免重启**）；字段全可选，缺的从内置 `standard` 继承，`roles` 只写 `{"id":"pm"}` 自动带内置人格。合并语义：**同名整档替换**（0.5.0 起不再有预设内联 `profiles`；配置只认这个文件）；自定义 id 与内置同名时以内置档为继承基线；新建档默认继承 `standard` 只读位（`qa` 只读），要可写显式 `"readonly": false`。
 
 > ⚠️ **路径在会话工作区之外**：`~/.dsh/dsh-dev-workflow/profiles.json`（同目录的 `state.json` 也一样）由宿主按用户级配置管理，会话沙箱**拒写**，插件也不代写。要让 agent 改它会被拒绝；正确做法是由**用户在自己的终端**里编辑（或对具体写入显式批准）。写坏 JSON 不会让流程崩：插件保留上次成功加载的档案表，并在 `status`/`relay action=status` 里点名 `profiles.json 解析失败`，修好后自动生效。
 
@@ -240,7 +240,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 
 ### 7.3 组合级配置
 
-写在**预设那一行**的 `config` 下（包根 `cordis.patch.yml` 的 `preset-dsh-dev-workflow`→`config.plugins` 中 `id: dsh-dev-workflow` 的 `config`；⚠️ 不是顶层行，也不是 profile 的 `cordis.patch.yml`）：`enableRelay`/`enableApi`/`apiSkill`/`roleSkills`/**`bootstrapSkills`**/`requirementApproval`/`stateStore`/`defaultProfile`/`profiles`（内联）/`autoActivatePresets`。取值见「逃生阀总表」（[troubleshooting.md](./troubleshooting.md)）；改完只改包根，再重跑 `install.mjs`（或改用 bundle）。
+写在**预设那一行**的 `config` 下（包根 `cordis.patch.yml` 的 `preset-dsh-dev-workflow`→`config.plugins` 中 `id: dsh-dev-workflow` 的 `config`；⚠️ 不是顶层行，也不是 profile 的 `cordis.patch.yml`）：`enableRelay`/`enableApi`/`roleSkills`/**`bootstrapSkills`**/`requirementApproval`/`stateStore`/`defaultProfile`/`autoActivatePresets`。**0.5.0 起移除 `apiSkill`（并入 `enableApi`）与内联 `profiles`（只用 profiles.json）**。取值见「逃生阀总表」（[troubleshooting.md](./troubleshooting.md)）；改完只改包根，再重跑 `install.mjs`（或改用 bundle）。
 
 ## 八、约束与阈值
 
@@ -444,7 +444,7 @@ workflow_state action=save requirementApproval={by:"user", note:"…"}  # 兼容
 - **落盘对账（M1）**：`save` 回执带正文指纹；`status` 的 `persistCheck` 一致 `true`、漂移 `false`、无记录 `null`（不冒充一致）；`status` 只读不写盘。
 - **未确认即派活留痕（F-02）**：主会话放行但回执带 `bypassed`、台账记一笔；角色子会话没有这条路。
 - **契约 lint**：`ERROR>0` 即 FAIL；`no_specs`/`pass_with_skips` 都不算通过；findings 内联 40 条，跳过明细只留 20 条。
-- **技能门**：24 份技能 = 21 角色 + 2 引导 + `api-architect`；角色技能按「激活门 + 当前档案角色集」收窄（standard 24 / lean3 21 / review 12）；`api-architect` 由 `apiSkill`/`enableApi` 单独控制。⚠️ 宿主 `SkillProvider.list` 只接收 cwd，插件只能按**档案**取角色集并集，**做不到按单个角色收窄**；24 份里 11 份栈专属技能无法按项目栈过滤——`status` 会提示。这是宿主契约限制，不是配置项。
+- **技能门**：24 份技能 = 21 角色 + 2 引导 + `api-architect`；角色技能按「激活门 + 当前档案角色集」收窄（standard 24 / lean3 21 / review 12）；`api-architect` 与 `api_contract` 一起由 `enableApi` 控制（0.5.0 起无独立 `apiSkill`）。⚠️ 宿主 `SkillProvider.list` 只接收 cwd，插件只能按**档案**取角色集并集，**做不到按单个角色收窄**；24 份里 11 份栈专属技能无法按项目栈过滤——`status` 会提示。这是宿主契约限制，不是配置项。
 - **`.active` 可选**：只有固定 `stateName=`/`profile=`、写 `off`、写 `approval=skip`、写 `writeIsolation=warn|enforce` 时才需要。
 - **共享服务由调度者托管**：数据库/后端/dev server 等长驻进程只挂在主会话名下并自愈守护（角色会话结束会带走其进程），纪律见 8.9。
 - **worktree 隔离未落地**：只做 spike 与设计；0.3.1 起已交付 **L0 派活前强拦 + L1 `write`/`edit` 运行期守卫 + 单写者租约**（`writeIsolation=enforce` 时生效；默认 `warn`）。`pwsh`/`bash` 仍可绕过，这是 L1 的已知边界，不是 bug；真文件系统隔离见 [`docs/worktree-spike.md`](../worktree-spike.md)。

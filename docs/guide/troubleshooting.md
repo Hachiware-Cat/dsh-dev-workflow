@@ -2,7 +2,7 @@
 
 > 本册覆盖：**排障前 10 条 → 全量排障表 → 逃生阀总表 → 升级/重启/回滚**。
 > 参数/回执字段的含义看 [reference.md](./reference.md)；安装与预设同步步骤看 [getting-started.md](./getting-started.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.4.1。
+> 口径速览：4 个工具面（`relay` 15 个 action + `help`，共 16 个 action 枚举；`relay_spawn`、`workflow_state(action=status|load|save|use|approve)`、`api_contract`）+ 24 份随包技能；版本 0.5.0。
 
 ## 一、先跑只读自检
 
@@ -79,7 +79,7 @@
 | `插件私有状态:不可写` | `~/.dsh/dsh-dev-workflow/` 不可写 → 已降级内存态（重启清空） |
 | 台账写不进项目（`written:false` / `writeError`） | 插件直写失败（路径越界/无 actor/沙箱拒绝）→ 看 `writeError`，把回执 `documentText` 整段 `write` 到 `writeTo`；只读调用者不代写 |
 | `⚠️ 台账已有 N 行,但 …/协作台账.md 还不存在` | 还没跑过 `relay action=ledger` → 现在它会直接写；仍不存在就看 `writeError` |
-| 技能目录没 `api-architect`（或 `ponytail`） | 项目未激活 → 建 `.active`；急用可临时 `apiSkill:"always"`/`roleSkills:"always"` |
+| 技能目录没 `api-architect`（或 `ponytail`） | 项目未激活 → 建 `.active`；`api-architect` 随 `enableApi=false` 一起关；`ponytail` 可用 `roleSkills:"always"` |
 | 角色技能少几份（如 lean3 无 `architecture-diagram`） | 归属角色不在档案角色集 → 正常；要全量 `roleSkills:"always"` 或换 `standard` |
 | 说要加载某联动技能但目录没有 | 不随包或项目未激活 → 看「角色技能」行可见数 |
 | 「角色技能」行报 `隐藏(本 root 未激活…)` | 本 root 未激活且 cwd 无活跃项目角色子会话 → 建 `.active` 或先 `relay_spawn` |
@@ -100,10 +100,10 @@
 | 需求确认门（逐角色） | 档案里给该角色 `awaitRequirement: false` | 立刻（profile 每次重读） |
 | `relay` 两个工具面（`relay` + `relay_spawn`）与 `workflow_state`（5 个 action） | 预设那行 `enableRelay: false` | `api_contract` 不受影响 |
 | `api_contract` | 预设那行 `enableApi: false` | 同时停 `api-architect` 技能，不动角色技能 |
-| api/角色技能现身条件 | `apiSkill:"active"(默认)\|"always"\|"off"`；`roleSkills:"active"(默认)\|"always"\|"off"` | 默认仅激活项目；`roleSkills` 再按档案角色集收窄；`always` 对所有项目放开，`off` 整批不注册 |
+| api/角色技能现身条件 | `enableApi`（true=api 技能随激活门；false=工具与技能都关）；`roleSkills:"active"(默认)\|"always"\|"off"` | 默认仅激活项目；`roleSkills` 再按档案角色集收窄；`always` 对所有项目放开，`off` 整批不注册 |
 | 预设自动激活 | `autoActivatePresets` 收字符串或数组；`false`/空串/空数组=整个关掉（缺省 `['dsh-dev-workflow']`） | 立刻 |
 | 插件私有状态落盘 | `stateStore:"memory"` | 纯内存；重启清空 |
-| 默认档案/内联档案/需求文档路径 | `defaultProfile`/`profiles`/档案里的 `requirementFile` | 立刻 |
+| 默认档案/需求文档路径 | `defaultProfile`/档案里的 `requirementFile` | 立刻 |
 | 逐角色等待超时/回复闭合/只读/模型 | 档案写 `waitTimeoutMs`/`replyClosesWait:false`/`readonly`/`model`/`provider` | 立刻；只读形状见 reference 的「只读边界」；`model` 透传 `agentOptions`（provider 支持时生效） |
 | 角色间直连通道 | **没有配置项** —— 角色就是同一棵 subagent 树的子会话，直投失败自动回落调度者代投 | 确认看 status `通道:` 与 `subagent 树:` 行 |
 | 一次互呼的投递/去重/释放 | 参数 `noDeliver`/`skipDedupe`/`release`/`force`（⚠️ `force` 仅协调者/主会话，会 interrupt 旧会话） | 单次调用生效 |

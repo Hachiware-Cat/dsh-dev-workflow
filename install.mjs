@@ -40,8 +40,6 @@
  *   node install.mjs --profile <目录>       # 绝对/相对路径写法也可(与使用说明一致)
  *   node install.mjs --dry-run             # 只打印将要写什么,不动任何文件
  *   node install.mjs --uninstall           # 撤掉受管段(包文件与旧目录留档都不动)
- *   node install.mjs --keep-legacy-dir     # 不动 <profile>/agent-presets/ 旧痕迹
- *   node install.mjs --skip-copy           # 只写组合层,不重铺包文件
  */
 
 import fs from 'node:fs'
@@ -143,7 +141,7 @@ function normalizeLog(log) {
  * 解析命令行。
  * @param {string[]} argv - 命令行参数(生产为 process.argv.slice(2))。
  * @param {{error: Function}} log - 归一化日志口(参数错误走 error)。
- * @returns {{profile?: string, dryRun: boolean, uninstall: boolean, keepLegacyDir: boolean, skipCopy: boolean}} 选项。
+ * @returns {{profile?: string, dryRun: boolean, uninstall: boolean}} 选项。
  * @throws {InstallAbort} 参数错误时抛出,退出码 2。
  */
 function parseArgs(argv, log) {
@@ -151,8 +149,6 @@ function parseArgs(argv, log) {
     profile: undefined,
     dryRun: false,
     uninstall: false,
-    keepLegacyDir: false,
-    skipCopy: false,
   }
   const removed = {
     '--take-over': '旧写法(宿主平面的 dsh-dev-workflow 行)已经不存在,不需要接管',
@@ -164,8 +160,6 @@ function parseArgs(argv, log) {
     const arg = argv[index]
     if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--uninstall') options.uninstall = true
-    else if (arg === '--keep-legacy-dir') options.keepLegacyDir = true
-    else if (arg === '--skip-copy') options.skipCopy = true
     else if (arg === '--profile') { options.profile = argv[index + 1]; index += 1 }
     else if (arg.startsWith('--profile=')) options.profile = arg.slice('--profile='.length)
     else if (Object.hasOwn(removed, arg)) {
@@ -234,7 +228,7 @@ function guardSelfCopy(sourceDir, targetDir, log) {
   log.error(`   包目录:${sourceDir}`)
   log.error(`   目标  :${targetDir}(realpath 与包目录相同)`)
   log.error('   现在再跑物化安装会变成"包复制到自己",必须停手。可选做法:')
-  log.error('     · 已是 bundle 路线:什么都不用做;要刷新组合层用 --skip-copy --dry-run 先看,再 --skip-copy 落组合层;')
+  log.error('     · 已是 bundle 路线:什么都不用做;要预览只跑 --dry-run(真跑会拒绝同源复制);')
   log.error('     · 想换成物化路线:先在 profile 里 dsh plugin remove dsh-dev-workflow(或删掉该 link),再重跑本脚本;')
   log.error('     · 只想撤受管段:node install.mjs --uninstall')
   abortInstall(2)
@@ -597,9 +591,7 @@ async function installMain({ argv, env, root, log }) {
   // 新包先落到临时目录再整体换入;旧包留档到组合层写成功之后才删。
   let packageRollback = ''
   let copiedPackage = false
-  if (options.skipCopy) {
-    log.log('• 跳过铺包(--skip-copy)')
-  } else if (options.dryRun) {
+  if (options.dryRun) {
     if (sameDirectory(root, packageDir)) {
       log.log('⚠️ 目标目录就是本包自身(link/junction 安装):真跑 install 会被拒(同源复制);dry-run 仅预览组合层')
     }
@@ -656,9 +648,7 @@ async function installMain({ argv, env, root, log }) {
   // ── ⑤ 旧 preset 目录留档(现在没有任何代码读它) ─────────────────────────────
   if (existsSync(legacyPresetDir)) {
     const archived = `${legacyPresetDir}.legacy-${stamp()}`
-    if (options.keepLegacyDir) {
-      log.log(`• 保留旧 preset 目录(--keep-legacy-dir):${legacyPresetDir}`)
-    } else if (options.dryRun) {
+    if (options.dryRun) {
       log.log(`• 将把没人读的旧 preset 目录改名留档:${legacyPresetDir} → ${archived}`)
     } else {
       renameSync(legacyPresetDir, archived)

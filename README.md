@@ -5,7 +5,7 @@
 DSH（DeepSeek Harness）插件：**4 个模型工具面 + 24 份随包技能 + 3 份内置角色档案（可自定义扩展）**。现行入口是 `relay`、`relay_spawn`、`workflow_state`、`api_contract`（旧 `workflow_state_*` 别名已在 0.2.0 删除）。
 每个角色都在**同一棵 subagent 树**里：主会话是树根（模型侧地址 `lead`），角色是 `subagents.startActivation` 派出的子会话（cwd=项目根，人格随开场指令注入）；互呼经 `subagents.sendMessage` **直投**（发件人=发起角色本人），直投失败才回落**调度者代投**。Agent Teams 在 0.2.2 是**任务板**：派角色时建任务并分配给子会话，角色用 `team_task_update` 收尾——不再有具名成员/mailbox。等待关系、熔断、仲裁、台账、开工记忆全部落盘，跨重启保留。
 
-当前版本 **0.4.1**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
+当前版本 **0.5.0**，只对标 **DSH 0.2.2-rc.5**（≤0.2.1 的宿主上预设判 broken、`startActivation` 契约也不同；升级 DSH 后先跑 `node scripts/check-host-contract.mjs` **再做真实冒烟**，见「谁装得上」）· 仍**不声明 `engines.dsh`** 门禁，npm 未发布 · 状态文档/台账/契约模板/`.active` 由**插件直接落盘**（`sandboxPolicy.resolve({session})` + `fs.writeText`，仅限项目根之内），失败才回全文交会话 `write`。运行时依赖只有 `yaml`（装进 profile 后由宿主解析层提供），其余为 `node:` 内置模块。
 
 ## 安装
 
@@ -104,6 +104,14 @@ relay action=archive                              # 保留历史、清等待/解
 | ~~`workflow_state_status`~~ 等 5 个旧名 | —— | **0.2.0 已删除**；旧代码/文档里的旧名需改成 `workflow_state(action=…)` |
 
 `relay action=help` 不依赖激活门/项目状态，任何会话都能先看一页示例；`from`/`to`/`release from` 都接受 `@role` 前缀（只去掉一个行首 `@`）。`from` 与调用者登记身份不符回 `from_spoofed`（主会话可代记账，且不建立被代角色的等待边）；`to=lead` / `to=main` / `to=(主会话)` 等价。
+
+## 0.5.0 变更（配置面收窄:删冗余项）
+
+- **删除 `cfg.profiles`(预设内联档案)**:自定义档案只认 `~/.dsh/dsh-dev-workflow/profiles.json`;内联档案不再合并(避免与包更新/文件版两套来源冲突)。迁移:把原 `profiles` 内容原样搬到 `profiles.json` 顶层。
+- **删除 `cfg.apiSkill`**:并入 `enableApi` —— `enableApi=false` 同时关 `api_contract` 与 `api-architect` 技能;`true`/缺省为激活门内可见。
+- **删除 `install.mjs --keep-legacy-dir` / `--skip-copy`**:旧 preset 目录默认改名留档;安装总是铺包(预览用 `--dry-run`)。同源复制仍拒绝。
+- 不删:`.active` 逃生阀、`enableRelay/enableApi/autoActivatePresets/requirementApproval`、`profiles.json` 的角色/模型/人格字段、`stateStore:"memory"`(测试/measure 依赖)、engine 控制面、写隔离/需求轮次。
+- 无运行时行为变化(除上述配置入口);测试 **598/598**。
 
 ## 0.4.1 变更（自动流边界修正）
 
@@ -304,7 +312,7 @@ relay action=archive                              # 保留历史、清等待/解
 - **落盘对账（M1）**：`save` 回执带**正文**指纹（不含 BEGIN/END），`status` 回执 `persistCheck:{match,expected,actual,...}` 对账——一致 `true`、漂移 `false`、无记录 `null`（不冒充一致）；`status` 只读不写盘；超时等待也可用 `relay action=cleanup` 显式释放，`inactive` 不自动释放。`.active` 无法识别的行给 `gateWarnings`/`gateWarn` 告警（拼错仍按"文件存在"计）。
 - **未确认即派活留痕（F-02）**：主会话放行但回执带 `bypassed`、台账记一笔；角色子会话没有这条路（被拦）。
 - **契约 lint**：`ERROR>0` 即 FAIL；`no_specs`（空集）与 `pass_with_skips`（覆盖面不足）**都不算通过**；findings 内联 40 条（`full=true` 取全量），跳过明细只留 20 条。
-- **技能门**：24 份技能 = 21 角色 + 2 引导 + `api-architect`；角色技能按「激活门 + 当前档案角色集」收窄（standard 24 / lean3 21 / review 12）；`api-architect` 由 `apiSkill`/`enableApi` 单独控制；两份引导技能只看激活门。激活/切档/显式 profile 派角色会主动让技能目录缓存失效。按需**挑 1–2 个**加载。⚠️ 已知限制：宿主 `SkillProvider.list` 只接收 cwd，插件只能按**档案**取角色集并集，**做不到按单个角色收窄**（`@be` 也会看到 qa/fe 的技能）；24 份里 11 份栈专属技能无法按项目栈过滤——`status` 会提示，与本项目无关的忽略即可。这是宿主契约限制，不是配置项。
+- **技能门**：24 份技能 = 21 角色 + 2 引导 + `api-architect`；角色技能按「激活门 + 当前档案角色集」收窄（standard 24 / lean3 21 / review 12）；`api-architect` 与 `api_contract` 一起由 `enableApi` 控制（0.5.0 起不再有独立 `apiSkill`）；两份引导技能只看激活门。激活/切档/显式 profile 派角色会主动让技能目录缓存失效。按需**挑 1–2 个**加载。⚠️ 已知限制：宿主 `SkillProvider.list` 只接收 cwd，插件只能按**档案**取角色集并集，**做不到按单个角色收窄**（`@be` 也会看到 qa/fe 的技能）；24 份里 11 份栈专属技能无法按项目栈过滤——`status` 会提示，与本项目无关的忽略即可。这是宿主契约限制，不是配置项。
 - **`.active` 可选**：只有固定 `stateName=`/`profile=`、写 `off`、写 `approval=skip` 时才需要。
 - **共享服务由调度者托管**：数据库/后端/dev server 等长驻进程只挂在主会话名下并自愈守护（角色会话结束会带走其进程），细则见 [`docs/guide/reference.md`](./docs/guide/reference.md) 的「环境约束」与「共享服务」。
 
