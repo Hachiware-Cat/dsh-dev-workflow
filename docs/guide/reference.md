@@ -1,8 +1,8 @@
-# 工具参考与约束（dsh-dev-workflow 0.4.0）
+# 工具参考与约束（dsh-dev-workflow 0.4.1）
 
 > 本册是完整手册的「参考」分册：**4 个工具面的 action/参数/回执与错误码、随包技能与激活门、档案自定义、阈值与约束、Token 实测、已知边界**。
 > 第一次装、第一次跑看 [getting-started.md](./getting-started.md)；回执报错先看 [troubleshooting.md](./troubleshooting.md)；手册总览回 [使用说明.md](../../使用说明.md)。
-> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.4.0**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
+> 版本口径以 `package.json` 与 `lib/constants.js` 的 `VERSION` 为准（当前 **0.4.1**）；旧 `workflow_state_*` 别名已在 0.2.0 删除。
 
 ## 一、工具面总览（4 个）
 
@@ -55,7 +55,7 @@ relay action=kickoff goal="…" roles=["all"] bypass=true  # 需求未确认时�
 ```
 
 - **默认派谁（0.1.2 起可配）**：不传 `roles` 时按**档案的 `kickoffRoles`** 决定 —— 内置默认 `'coordinator'`（只派 `@pm`，不会再把 @be/@fe 在需求/架构之前放出来）；可配 `'all'`（一次派齐）或角色数组（如 `["pm","be"]`，只保留本档真实角色）；显式 `roles` 优先，`roles=["all"]` 语义不变。回执 `rolesDefaulted:true` + `kickoffRolesMode`；非法值回落 `coordinator` 并回 `kickoffRolesInvalid` 告警。
-- **`auto=true`（0.3.3 一句话开工,0.4.0 起自动续跑）**：自动探测项目类型(启发式,仅提示/回执);未显式传 `roles` 时:**当前需求轮未批准 → 只派协调者+架构**,已批准 → 全档角色;显式 `roles` 优先;回执 `auto/autoMode/autoRoles/projectKind`。**成功后有角色成功即启动 `autoFlow`(项目级自动流)**:不经 `.active engine=on` 也允许 engine tick;`approve` 后自动按 phase 派下一阶段角色(arch→be/fe、be/fe→qa;qa→done 无候选即停)。`engine off` 关闭,`engine halt` 粘性停止(恢复用新的 `kickoff auto`);**不自动 approve/archive**,QA 仍静态;手动 kickoff 不变。
+- **`auto=true`（0.3.3 一句话开工,0.4.0 起自动续跑）**：自动探测项目类型(启发式,仅提示/回执);未显式传 `roles` 时:**当前需求轮未批准 → 只派协调者+架构**,已批准 → 全档角色;显式 `roles` 优先;回执 `auto/autoMode/autoRoles/projectKind`。**成功后有角色成功即启动 `autoFlow`(项目级自动流)**:不经 `.active engine=on` 也允许 engine tick;`approve` 后自动按 phase 派下一阶段角色(arch→be/fe、be/fe→qa;qa→done 无候选即停)。`engine off` 关闭;`engine halt` 急停,0.4.1 起 `engineState=on` 可显式解除 halt(autoFlow 已 off 则仍按双开关);phase=`done` 自动关闭 autoFlow(`autoFlowFinished`),下一轮需求需新 `kickoff auto`;**不自动 approve/archive**,QA 仍静态;手动 kickoff 不变。
 - **幂等**：已登记跳过（`skipped`）；回执列 `spawned/skipped/failed/deferred`；**协调者必派**，自动补上 `coordinatorAdded=true`。**没有任何角色成功**（全失败 `failed` / 全被门拦 `deferred`）时顶层 `status=failed|deferred`，且**不激活、不清归档、不写初始文档、不落盘**。
 - **D-1 未确认即派活必须显式放行**:每轮需求未批准时,主会话派生产角色默认回 `bypass_required`;传 `bypass=true` 才派,并在回执 `bypassed/bypassNote`、台账「⚠️ 未确认即派活」两处红字留痕;角色子会话发起仍被门拦(`deferred`/`requirement_pending`)。
 - **`deferred` 不是失败**:受约束=非协调者、非只读、非 `@arch`;档案 `awaitRequirement: true|false` 逐角色覆盖;**不再有"已入场免检"**,以当前需求轮次是否批准为准。

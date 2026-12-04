@@ -2398,6 +2398,40 @@ test('WP-24 engine on:校验双开关后 state=running、重置计数、save,且
   } finally { h.cleanup() }
 })
 
+test('0.4.1 engine on:autoFlow 已开启时无需 .active engine=on,且解除 halted', async () => {
+  const h = build({ active: {}, phase: 'pm' })
+  try {
+    h.slot.autoFlow = {
+      enabled: true, goal: '继续', goalDigest: 'd', startedAt: '2026-01-01 00:00:00',
+      halted: true, lastTickAt: '', lastError: 'engine:halt',
+    }
+    const res = await call(h, { action: 'engine', engineState: 'on' })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.autoFlowResumed, true)
+    assert.equal(res.autoFlowWasHalted, true)
+    assert.equal(res.autoFlow.halted, false, 'on 必须清 autoFlow.halted')
+    assert.equal(res.autoFlow.enabled, true, 'on 不关闭 autoFlow')
+    assert.equal(res.engine.state, 'running')
+    assert.equal(h.slot.autoFlow.halted, false)
+  } finally { h.cleanup() }
+})
+
+test('0.4.1 engine step:phase=done 自动关闭 autoFlow', async () => {
+  const h = build({ active: { engine: 'on' }, phase: 'done', spawn: async () => ({ status: 'spawned' }) })
+  try {
+    h.slot.autoFlow = {
+      enabled: true, goal: '收口', goalDigest: 'd', startedAt: '2026-01-01 00:00:00',
+      halted: false, lastTickAt: '', lastError: '',
+    }
+    h.slot.engine = { state: 'running', enabledAt: '', updatedAt: '', lastStepAt: '', lastAction: '', lastError: '', pausedReason: '', pausedRoles: [], pendingRequirement: null, rounds: 0, actions: 0, spawns: 0, failures: 0 }
+    const res = await call(h, { action: 'engine', engineState: 'step' })
+    assert.equal(res.status, 'ok')
+    assert.equal(res.autoFlowFinished, true)
+    assert.equal(res.autoFlow.enabled, false, 'done 后 autoFlow 关闭')
+    assert.equal(h.slot.autoFlow.enabled, false)
+  } finally { h.cleanup() }
+})
+
 test('WP-24 engine 状态机:step 派活并保存;off/halted 后 step 被拒且不再派活', async () => {
   const spawned = []
   const h = build({ active: { engine: 'on' }, phase: 'pm', spawn: async (arg) => { spawned.push(arg); return { status: 'spawned', agentId: `a-${arg.role}` } } })

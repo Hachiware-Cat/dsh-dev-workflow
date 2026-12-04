@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-04) — 自动流边界修正
+
+- **`engine on` 解除 halt**:`autoFlow.enabled=true` 时,`engineState=on` 可**不经 `.active engine=on`** 恢复(清 `autoFlow.halted`、engine running、重置预算);`profile.engine=false`/`.active off/unreadable` 仍否决;autoFlow 已 off 时 `on` 仍按原双开关拒绝。回执带 `autoFlowResumed/autoFlowWasHalted`。
+- **`done` 自动关闭 autoFlow**:phase=`done` 且无候选 → `autoFlow.enabled=false`(保留 goal/startedAt 审计)、engine idle;回执/状态 `autoFlowFinished`;下一轮需求需新的 `kickoff auto=true`。step 与 tick 两条路径一致。
+- **测试**:新增 2 条 relay 用例;全量 **598/598**;token 不变(8170B/8704B、3183 token)。
+- 仍不自动 approve/archive;QA 静态、liveness 按需、写隔离档位不变;手动 kickoff/engine 旧语义不变(除上述两个边界)。
+
 ## 0.4.0 (2026-12-04) — 阶段 2:批准后自动续跑
 
 ### 新能力
